@@ -73,6 +73,8 @@ router.post(
           uuid: ctx.uuid,
           encryptedPassword: ctx.encryptedPassword,
           persona: ctx.persona?.id,
+          // A device approved this way gets no more than the approver had.
+          ...(ctx.pinOnly ? { pinOnly: ctx.pinOnly } : {}),
         })
       : null;
     res.json(!!entry);

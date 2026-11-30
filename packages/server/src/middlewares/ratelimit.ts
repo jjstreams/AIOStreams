@@ -168,6 +168,16 @@ export function attemptLimiter(
       if (store) await store.resetKey(key);
       else local.delete(key);
     },
+    /** Gives back one attempt, for a try that turned out not to be a guess. */
+    async release(key: string): Promise<void> {
+      const store = sharedStore();
+      if (store) {
+        await store.decrement(key);
+        return;
+      }
+      const entry = local.get(key);
+      if (entry && entry.hits > 0) entry.hits -= 1;
+    },
   };
 }
 

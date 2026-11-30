@@ -144,10 +144,21 @@ export const jellyfinSchema = {
     default: false,
     label: 'Sign in with a PIN alone',
     description:
-      "Lets a user with a PIN of 6 or more digits sign in on a configuration's /jellyfin/<uuid>/<encryptedPassword> address with that PIN instead of the configuration password, so its owner can hand each person their own user without sharing the password. That address holds the same credential as the configuration's Stremio manifest URL, so anyone with that URL who learns or guesses a PIN can use that user. The primary user and users without a PIN still need the password. Leave this off on a public instance.",
+      "Lets a user with a PIN of at least the minimum length below sign in on a configuration's /jellyfin/<uuid>/<encryptedPassword> address, or on that user's own address, with that PIN instead of the configuration password, so its owner can hand each person their own user without sharing the password. That address holds the same credential as the configuration's Stremio manifest URL, so anyone with that URL who learns or guesses a PIN can use that user. The primary user signs in with its PIN alone only on its own address, and then acts for itself only, as any other user does; elsewhere it, and users without a PIN, still need the password. Five attempts in 15 minutes or 20 wrong PINs in a day lock a user out of this until that window ends, and one IP address gets 30 attempts an hour across all users; signing in with the password is counted apart. Turning this off, or raising the minimum below past a PIN's length, signs out the primary user's sessions that began with a PIN alone. Leave this off on a public instance.",
     env: 'JELLYFIN_PIN_SIGN_IN',
     requiresRestart: false,
     secret: false,
+  },
+  pinMinLength: {
+    schema: z.number().int().min(4).max(12),
+    default: 6,
+    label: 'Shortest PIN that signs in alone',
+    description:
+      'How many digits a PIN needs before it signs a user in without the configuration password. Shorter PINs still work after the password. A user is locked out of this after five attempts in 15 minutes or 20 wrong PINs in a day, so a short PIN is only as safe as the address it is typed on is private.',
+    env: 'JELLYFIN_PIN_MIN_LENGTH',
+    requiresRestart: false,
+    secret: false,
+    ui: { min: 4, max: 12 },
   },
   resolveOnOpen: {
     schema: z.enum(['always', 'never', 'user']),

@@ -72,10 +72,19 @@ export function parseRetryAfter(value: string | null): number | undefined {
 export function makeUrlLogSafe(url: string) {
   // Long opaque path components are masked; credential query/fragment
   // params and userinfo passwords are stripped by the shared redaction pass.
+  // A user's sign-in address (`/p/<code>`, `/jellyfin/p/<code>`) is a
+  // credential however short it is.
   return redactForLog(
     url
       .split('/')
-      .map((component) => {
+      .map((component, i, parts) => {
+        // Express matches the mount's `/p/` in any case.
+        if (i > 0 && parts[i - 1].toLowerCase() === 'p' && component) {
+          const query = component.search(/[?#]/);
+          return query < 0
+            ? maskSensitiveInfo(component)
+            : `${maskSensitiveInfo(component.slice(0, query))}${component.slice(query)}`;
+        }
         if (component.length > 10 && !component.includes('.')) {
           return maskSensitiveInfo(component);
         }
@@ -91,10 +100,7 @@ export function makeUrlLogSafe(url: string) {
  * be tuned.
  */
 export type FetchContext =
-  | 'nzb_grabs'
-  | 'torrent_grabs'
-  | 'newznab'
-  | 'torznab';
+  'nzb_grabs' | 'torrent_grabs' | 'newznab' | 'torznab';
 
 export interface RequestOptions {
   timeout: number;
