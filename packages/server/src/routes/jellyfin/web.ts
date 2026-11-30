@@ -110,7 +110,8 @@ function visibleUsers(ctx: JellyfinRequestContext): WebUser[] {
 
 /** A session that began with the configuration password, or is the account itself. */
 function provedPassword(ctx: JellyfinRequestContext): boolean {
-  return !ctx.persona || readToken(ctx.token)?.o === 1;
+  const token = readToken(ctx.token);
+  return ctx.persona ? token?.o === 1 : token?.n !== 1;
 }
 
 function isCaller(ctx: JellyfinRequestContext, user: WebUser): boolean {
@@ -513,7 +514,13 @@ router.post(
         ctx.encryptedPassword,
         ctx.userData,
         user.persona,
-        { provedPassword: provedPassword(ctx) }
+        {
+          provedPassword: provedPassword(ctx),
+          pinOnly:
+            !provedPassword(ctx) &&
+            needs !== 'password' &&
+            needs !== 'password-pin',
+        }
       )
     );
   })

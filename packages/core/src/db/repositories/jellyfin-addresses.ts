@@ -2,12 +2,19 @@ import { constants } from '../../utils/index.js';
 import { getDb } from '../db.js';
 import type { DbDriver } from '../driver/types.js';
 import { join, sql } from '../sql.js';
-import type { JellyfinPersona } from '../schemas.js';
+import type { JellyfinSettings } from '../schemas.js';
 
-/** What a separate user's own sign-in address opens. */
+/**
+ * Stands for the primary user in `persona`. A persona id starts with a letter
+ * or digit, so it cannot be one.
+ */
+export const PRIMARY_ADDRESS_USER = '@primary';
+
+/** What a user's own sign-in address opens. */
 export interface JellyfinAddressTarget {
   uuid: string;
   encryptedPassword: string;
+  /** The persona id, or `PRIMARY_ADDRESS_USER`. */
   persona: string;
 }
 
@@ -52,16 +59,29 @@ export class JellyfinAddressRepository {
   }
 
   /**
-   * Makes the stored addresses those of the configuration's hidden users.
-   * Takes the save's transaction, so a refused address refuses the save.
+   * Makes the stored addresses those of the configuration's primary user and
+   * hidden users. Takes the save's transaction, so a refused address refuses
+   * the save.
    */
   static async syncForUuid(
     tx: DbDriver,
     uuid: string,
     encryptedPassword: string,
-    personas: JellyfinPersona[]
+    jellyfin: JellyfinSettings | undefined
   ): Promise<void> {
-    const wanted = personas.filter((p) => p.hidden && p.address);
+    const primary = jellyfin?.primary;
+    const wanted = [
+      ...(primary?.address
+        ? [
+            {
+              id: PRIMARY_ADDRESS_USER,
+              name: primary.name || 'The primary user',
+              address: primary.address,
+            },
+          ]
+        : []),
+      ...(jellyfin?.personas ?? []).filter((p) => p.hidden && p.address),
+    ];
     if (wanted.length) {
       const taken = await tx.query<{ code: string }>(
         sql`SELECT code FROM jellyfin_user_addresses

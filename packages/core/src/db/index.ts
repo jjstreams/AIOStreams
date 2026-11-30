@@ -75,8 +75,10 @@ export {
 export { LinkedAccountRepository } from './repositories/linked-accounts.js';
 export {
   JellyfinAddressRepository,
+  PRIMARY_ADDRESS_USER,
   type JellyfinAddressTarget,
 } from './repositories/jellyfin-addresses.js';
+export { hashUserLocks } from './user-locks.js';
 export {
   JellyfinPlaylistRepository,
   PLAYLIST_LIMITS,

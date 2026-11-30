@@ -1,6 +1,5 @@
 import { Router, type Request, type Response } from 'express';
 import {
-  config as appConfig,
   createLogger,
   encryptString,
   getSimpleTextHash,
@@ -52,6 +51,12 @@ import { pickSource } from './playback.js';
 import { serverName } from './system.js';
 import { sessionIdOf } from './session-sockets.js';
 import { controllableDevices, type RemoteDevice } from './remote.js';
+import {
+  isPrimaryAddress,
+  pinOnlySignIn,
+  type PickerMount,
+  type PickerTarget,
+} from './pin-sign-in.js';
 
 const logger = createLogger('jellyfin');
 const router: Router = Router({ mergeParams: true });
@@ -315,7 +320,11 @@ export async function authenticationResult(
   encryptedPassword: string,
   userData: UserData,
   persona: JellyfinPersona | null,
-  opts: { provedPassword?: boolean } = {}
+  opts: {
+    provedPassword?: boolean;
+    /** A primary-user session that began with its PIN alone. */
+    pinOnly?: boolean;
+  } = {}
 ) {
   const client = clientOf(req);
   return {
@@ -331,6 +340,7 @@ export async function authenticationResult(
       k: persona?.id,
       l: lockTag(userData, persona) || undefined,
       ...(persona && opts.provedPassword ? { o: 1 as const } : {}),
+      ...(!persona && opts.pinOnly ? { n: 1 as const } : {}),
     }),
     ServerId: instanceServerId(),
   };
@@ -370,6 +380,8 @@ export function pickerListed(
   mount: PickerMount,
   userData: UserData
 ): (JellyfinPersona | null)[] {
+  if (isPrimaryAddress(mount))
+    return userData.jellyfin?.primary?.address ? [null] : [];
   return mount.persona
     ? personasOf(userData).filter((p) => p.id === mount.persona && p.hidden)
     : [null, ...personasOf(userData)].filter((p) => !isHidden(userData, p));
@@ -449,15 +461,8 @@ function parseSignIn(
       };
 }
 
-type PickerMount = NonNullable<Request['jfMount']>;
-
-interface PickerTarget {
-  userData: UserData;
-  persona: JellyfinPersona;
-}
-
-/** The persona a picker sign-in names. A personal address takes only its own user's name, or none. */
-async function pickerTarget(
+/** The user a picker sign-in names. A personal address takes only its own user's name, or none. */
+export async function pickerTarget(
   mount: PickerMount,
   name: string
 ): Promise<PickerTarget | null> {
@@ -467,32 +472,20 @@ async function pickerTarget(
     const persona = personaByName(userData, name);
     return persona ? { userData, persona } : null;
   }
+  const wanted = name.trim().toLowerCase();
+  if (isPrimaryAddress(mount)) {
+    if (!userData.jellyfin?.primary?.address) return null;
+    return !wanted || wanted === accountName(userData).trim().toLowerCase()
+      ? { userData, persona: null }
+      : null;
+  }
   const persona = personaById(userData, mount.persona);
   if (!persona?.hidden) return null;
-  const wanted = name.trim().toLowerCase();
   return !wanted ||
     wanted === persona.id ||
     wanted === persona.name.trim().toLowerCase()
     ? { userData, persona }
     : null;
-}
-
-/** Shorter PINs are too easy to guess once the picker address has leaked. */
-const PIN_ONLY_PATTERN = /^\d{6,12}$/;
-
-/** The picker address's credential stands in for the password. */
-async function pinOnlySignIn(
-  mount: PickerMount,
-  target: PickerTarget,
-  pin: string
-): Promise<boolean> {
-  if (!appConfig.jellyfin.pinSignIn || !PIN_ONLY_PATTERN.test(pin)) {
-    return false;
-  }
-  return (
-    personaLocked(target.persona) &&
-    userUnlocks(mount.uuid, target.userData, target.persona, pin)
-  );
 }
 
 router.post(
@@ -543,7 +536,7 @@ router.post(
       logger.info(
         {
           uuid: mount.uuid,
-          persona: byPin.persona.id,
+          persona: byPin.persona?.id,
           client: client.name,
           device: client.device,
         },
@@ -555,7 +548,8 @@ router.post(
           mount.uuid,
           mount.encryptedPassword,
           byPin.userData,
-          byPin.persona
+          byPin.persona,
+          { pinOnly: true }
         )
       );
       return;
@@ -646,7 +640,8 @@ router.post(
         entry.uuid,
         entry.encryptedPassword,
         userData,
-        persona
+        persona,
+        { pinOnly: entry.pinOnly }
       )
     );
   })

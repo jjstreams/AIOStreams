@@ -334,9 +334,8 @@ function TrackersField({
 
 /** Jellyfin clients show these as users of the server. */
 const PIN_SHAPE = /^\d{4,12}$/;
-/** Must match the server's floor for signing in with a PIN alone. */
-const PIN_ONLY_LENGTH = 6;
-const PIN_ONLY_SHAPE = new RegExp(`^\\d{${PIN_ONLY_LENGTH},12}$`);
+/** The server's floor for signing in with a PIN alone, until the status call lands. */
+const DEFAULT_PIN_ONLY_LENGTH = 6;
 
 /** A saved PIN comes back as its hash, never as the digits. */
 function isSavedPin(lock: string | undefined): lock is string {
@@ -439,6 +438,8 @@ export function JellyfinPersonas() {
     status?.settings?.jellyfin?.maxPersonas ?? DEFAULT_MAX_PERSONAS;
   const maxTrackers = status?.settings?.jellyfin?.maxTrackers;
   const pinSignIn = status?.settings?.jellyfin?.pinSignIn ?? false;
+  const pinOnlyLength =
+    status?.settings?.jellyfin?.pinMinLength ?? DEFAULT_PIN_ONLY_LENGTH;
   const baseUrl = status?.settings?.baseUrl || window.location.origin;
   const personas = userData.jellyfin?.personas ?? [];
   const primary = userData.jellyfin?.primary;
@@ -543,11 +544,11 @@ export function JellyfinPersonas() {
     if (
       pinSignIn &&
       draft.lock &&
-      !isSavedPin(draft.lock) &&
-      !PIN_ONLY_SHAPE.test(draft.lock)
+      PIN_SHAPE.test(draft.lock) &&
+      draft.lock.length < pinOnlyLength
     ) {
       toast.warning(
-        `A PIN under ${PIN_ONLY_LENGTH} digits cannot sign in without your password.`
+        `A PIN under ${pinOnlyLength} digits cannot sign in without your password.`
       );
     }
     const trackers = draft.history === 'shared' ? undefined : draft.trackers;
@@ -619,6 +620,7 @@ export function JellyfinPersonas() {
         : undefined,
       trackers: primaryDraft.trackers,
       hidden: primaryDraft.hidden || undefined,
+      address: primaryDraft.address,
       lock: primaryDraft.lock || undefined,
     };
     patch({ primary: Object.values(value).some(Boolean) ? value : undefined });
@@ -664,7 +666,7 @@ export function JellyfinPersonas() {
         its own. Drag a user to change where it sits on the sign-in picker; the
         primary user is always listed first.
         {pinSignIn &&
-          ` On the sign-in picker address, a user with a PIN of ${PIN_ONLY_LENGTH} or more digits can sign in with that PIN alone, so each person needs only their own PIN.`}
+          ` On the sign-in picker address, a user with a PIN of ${pinOnlyLength} or more digits can sign in with that PIN alone, so each person needs only their own PIN.`}
       </p>
 
       <DndContext {...rows.dndProps}>
@@ -813,10 +815,19 @@ export function JellyfinPersonas() {
                 setPrimaryDraft({ ...primaryDraft, hidden: value || undefined })
               }
             />
+            {primaryDraft.address && (
+              <PersonalAddress
+                url={`${baseUrl}/jellyfin/p/${primaryDraft.address}`}
+                pinSignIn={pinSignIn}
+                onRenew={() =>
+                  setPrimaryDraft({ ...primaryDraft, address: newAddress() })
+                }
+              />
+            )}
             <PinField
               value={primaryDraft.lock}
               onChange={(lock) => setPrimaryDraft({ ...primaryDraft, lock })}
-              help="Needed every time someone signs in as the primary user, even with your configuration password (typed after it as password/PIN), and asked whenever someone switches to it in the web app, so other users can't reach your history. Anyone who can edit this configuration can still change or remove it."
+              help={`Needed every time someone signs in as the primary user, even with your configuration password (typed after it as password/PIN), and asked whenever someone switches to it in the web app, so other users can't reach your history.${pinSignIn && primaryDraft.address ? ` On the primary user's own address, a PIN of ${pinOnlyLength} or more digits also works on its own.` : ''} Anyone who can edit this configuration can still change or remove it.`}
             />
             <div className="flex items-center justify-end gap-2">
               <Button
@@ -925,7 +936,7 @@ export function JellyfinPersonas() {
               onChange={(lock) => setDraft({ ...draft, lock })}
               help={
                 pinSignIn
-                  ? `Signing in as this user needs it, typed after the password as password/PIN. On the sign-in picker or the user's own address, a PIN of ${PIN_ONLY_LENGTH} or more digits also works on its own, without your configuration password. Anyone who can edit this configuration can still change or remove it.`
+                  ? `Signing in as this user needs it, typed after the password as password/PIN. On the sign-in picker or the user's own address, a PIN of ${pinOnlyLength} or more digits also works on its own, without your configuration password. Anyone who can edit this configuration can still change or remove it.`
                   : undefined
               }
             />
