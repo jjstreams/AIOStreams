@@ -24,6 +24,7 @@ import {
   type ClientInfo,
   type JellyfinMediaStream,
   type JellyfinPersona,
+  type PinOnlyClaim,
   type UserData,
   type WatchScope,
   type WatchSessionRow,
@@ -38,6 +39,8 @@ import {
   PIN_REQUIRED,
   personaLocked,
   lockTag,
+  pinOnlyClaim,
+  pinOnlyHolds,
   userUnlocks,
   personasOf,
   watchScopeOf,
@@ -322,8 +325,8 @@ export async function authenticationResult(
   persona: JellyfinPersona | null,
   opts: {
     provedPassword?: boolean;
-    /** A primary-user session that began with its PIN alone. */
-    pinOnly?: boolean;
+    /** Set on a primary-user session that began with its PIN alone. */
+    pinOnly?: PinOnlyClaim | null;
   } = {}
 ) {
   const client = clientOf(req);
@@ -340,7 +343,7 @@ export async function authenticationResult(
       k: persona?.id,
       l: lockTag(userData, persona) || undefined,
       ...(persona && opts.provedPassword ? { o: 1 as const } : {}),
-      ...(!persona && opts.pinOnly ? { n: 1 as const } : {}),
+      ...(!persona && opts.pinOnly ? { n: opts.pinOnly } : {}),
     }),
     ServerId: instanceServerId(),
   };
@@ -528,7 +531,11 @@ router.post(
       const byPin =
         own ??
         (mount && personaName ? await pickerTarget(mount, personaName) : null);
-      if (!mount || !byPin || !(await pinOnlySignIn(mount, byPin, pw))) {
+      if (
+        !mount ||
+        !byPin ||
+        !(await pinOnlySignIn(mount, byPin, pw, req.userIp))
+      ) {
         res.status(401).json({ Message: 'Invalid username or password' });
         return;
       }
@@ -549,7 +556,7 @@ router.post(
           mount.encryptedPassword,
           byPin.userData,
           byPin.persona,
-          { pinOnly: true }
+          { pinOnly: byPin.persona ? null : pinOnlyClaim(byPin.userData, pw) }
         )
       );
       return;
@@ -619,11 +626,20 @@ router.post(
       return;
     }
     const persona = entry.persona ? personaById(userData, entry.persona) : null;
+    // The approval was for that user alone, never for the account.
     if (entry.persona && !persona) {
       logger.warn(
         { uuid: entry.uuid, persona: entry.persona },
-        'quick connect persona no longer exists, signing in as the account'
+        'quick connect user no longer exists'
       );
+      res.status(401).json({ Message: 'This user no longer exists' });
+      return;
+    }
+    if (entry.pinOnly && (persona || !pinOnlyHolds(userData, entry.pinOnly))) {
+      res
+        .status(401)
+        .json({ Message: 'Quick Connect code has not been approved' });
+      return;
     }
     logger.info(
       {
@@ -676,7 +692,8 @@ router.get(
     const found = [null, ...personasOf(ctx.userData)].find(
       (p) =>
         personaUserId(ctx.uuid, p?.id ?? '') === wanted &&
-        (!ctx.persona || listedFor(ctx.userData, ctx.persona, p))
+        ((!ctx.persona && !ctx.pinOnly) ||
+          listedFor(ctx.userData, ctx.persona, p))
     );
     const persona = found === undefined ? ctx.persona : found;
     res.json({

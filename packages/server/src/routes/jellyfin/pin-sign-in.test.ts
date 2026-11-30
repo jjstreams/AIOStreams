@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const settings = vi.hoisted(() => {
   const env = process.env as Record<string, string | undefined>;
@@ -34,7 +34,12 @@ import {
   PRIMARY_ADDRESS_USER,
   type UserData,
 } from '@aiostreams/core';
-import { pinOnlySignIn, pinSignsInAlone } from './pin-sign-in.js';
+import {
+  PIN_ONLY_LIMITS,
+  pinOnlySignIn,
+  pinSignsInAlone,
+} from './pin-sign-in.js';
+import { userUnlocks } from './context.js';
 import { pickerListed, pickerTarget } from './users.js';
 
 const ENC = 'encrypted-password';
@@ -173,5 +178,72 @@ describe('primary user on its own address', () => {
     const mount = mounted(nextUuid(), userData, PRIMARY_ADDRESS_USER);
     expect(pickerListed(mount, userData)).toEqual([]);
     expect(await pickerTarget(mount, '')).toBeNull();
+  });
+});
+
+describe('PIN-only lockout over a day', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('stops after 20 wrong PINs in a day, however they are spread', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    settings.jellyfin.pinMinLength = 4;
+    const userData = await configWith('1234');
+    const mount = mounted(nextUuid(), userData, 'guest');
+    const target = (await pickerTarget(mount, ''))!;
+    const short = PIN_ONLY_LIMITS.short;
+    const step = (short.windowSeconds + 1) * 1000;
+    let wrong = 0;
+    while (wrong < PIN_ONLY_LIMITS.daily.max) {
+      for (let i = 0; i < short.max - 1; i++) {
+        expect(await pinOnlySignIn(mount, target, '9999')).toBe(false);
+        wrong += 1;
+      }
+      vi.setSystemTime(Date.now() + step);
+    }
+    // Past the daily limit the short window is fresh, and still nothing opens.
+    expect(await pinOnlySignIn(mount, target, '1234')).toBe(false);
+    vi.setSystemTime(Date.now() + PIN_ONLY_LIMITS.daily.windowSeconds * 1000);
+    expect(await pinOnlySignIn(mount, target, '1234')).toBe(true);
+  });
+
+  it('does not count the right PIN towards the day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    settings.jellyfin.pinMinLength = 4;
+    const userData = await configWith('1234');
+    const mount = mounted(nextUuid(), userData, 'guest');
+    const target = (await pickerTarget(mount, ''))!;
+    for (let i = 0; i < PIN_ONLY_LIMITS.daily.max + 5; i++) {
+      expect(await pinOnlySignIn(mount, target, '1234')).toBe(true);
+    }
+  });
+});
+
+describe('PIN-only and password sign-in count apart', () => {
+  it('leaves the password with a PIN working after PIN-only is locked out', async () => {
+    settings.jellyfin.pinMinLength = 4;
+    const userData = await configWith('1234');
+    const uuid = nextUuid();
+    const mount = mounted(uuid, userData, PRIMARY_ADDRESS_USER);
+    const target = (await pickerTarget(mount, ''))!;
+    for (let i = 0; i < 6; i++) await pinOnlySignIn(mount, target, '9999');
+    expect(await pinOnlySignIn(mount, target, '1234')).toBe(false);
+    expect(await userUnlocks(uuid, userData, null, '1234')).toBe(true);
+  });
+});
+
+describe('PIN-only per address', () => {
+  it('limits one address across users', async () => {
+    settings.jellyfin.pinMinLength = 4;
+    const ip = '198.51.100.7';
+    let allowed = 0;
+    for (let i = 0; i < PIN_ONLY_LIMITS.ip.max + 4; i++) {
+      const userData = await configWith('1234');
+      const mount = mounted(nextUuid(), userData, 'guest');
+      const target = (await pickerTarget(mount, ''))!;
+      if (await pinOnlySignIn(mount, target, '1234', ip)) allowed += 1;
+    }
+    expect(allowed).toBe(PIN_ONLY_LIMITS.ip.max);
   });
 });

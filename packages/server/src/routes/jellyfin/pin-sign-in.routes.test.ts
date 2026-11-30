@@ -1,0 +1,366 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+/*
+ * Signs in through the real app against a throwaway SQLite database, so the
+ * sign-in, the token checks and what a session may see are tested together.
+ */
+const dbFile = vi.hoisted(() => {
+  const env = process.env as Record<string, string | undefined>;
+  const file = `${env.TMPDIR ?? '/tmp'}/aiostreams-pin-${process.pid}-${Date.now()}.sqlite`;
+  env.NODE_ENV = 'test';
+  env.SECRET_KEY = '0'.repeat(64);
+  // Vite sets BASE_URL to '/', which the environment check refuses.
+  env.BASE_URL = 'http://localhost:3000';
+  env.LOG_LEVEL = 'error';
+  env.DATABASE_URI = `sqlite://${file}`;
+  // The general login limiter only; PIN attempts are always counted.
+  env.DISABLE_RATE_LIMITS = 'true';
+  env.JELLYFIN_PIN_SIGN_IN = 'true';
+  env.JELLYFIN_PIN_MIN_LENGTH = '4';
+  return file;
+});
+
+import { rm } from 'node:fs/promises';
+import {
+  initDb,
+  initialiseConfig,
+  personaUserId,
+  quickConnectInitiate,
+  settingsStore,
+  UserRepository,
+  type ClientInfo,
+  type UserData,
+} from '@aiostreams/core';
+
+const PASSWORD = 'correct horse battery';
+const OWNER_PIN = '4821';
+const GUEST_PIN = '7310';
+
+let server: Server;
+let base = '';
+
+beforeAll(async () => {
+  await initDb(process.env.DATABASE_URI!);
+  await initialiseConfig();
+  const { default: app } = await import('../../app.js');
+  server = app.listen(0);
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server?.close(() => resolve()));
+  await rm(dbFile, { force: true });
+});
+
+async function setInstance(env: Record<string, string>): Promise<void> {
+  Object.assign(process.env, env);
+  await settingsStore.reload();
+}
+
+let codes = 0;
+/** Ten lowercase letters and digits, unique per call. */
+function newCode(prefix: string): string {
+  codes += 1;
+  return `${prefix}${String(codes).padStart(10 - prefix.length, '0')}`;
+}
+
+function configWith(owner: { address?: string }): UserData {
+  return {
+    addonName: 'Household',
+    presets: [],
+    formatter: { id: 'gdrive' },
+    sortCriteria: { global: [] },
+    jellyfin: {
+      primary: { name: 'Owner', lock: OWNER_PIN, ...owner },
+      personas: [
+        { id: 'kid', name: 'Kid', history: 'own' },
+        {
+          id: 'guest',
+          name: 'Guest',
+          history: 'own',
+          hidden: true,
+          address: newCode('g'),
+          lock: GUEST_PIN,
+        },
+      ],
+    },
+  } as unknown as UserData;
+}
+
+interface Account {
+  uuid: string;
+  address: string;
+  config: UserData;
+}
+
+async function newAccount(): Promise<Account> {
+  const address = newCode('o');
+  const config = configWith({ address });
+  const { uuid } = await UserRepository.createUser(
+    structuredClone(config),
+    PASSWORD
+  );
+  return { uuid, address, config };
+}
+
+async function saveConfig(account: Account, config: UserData): Promise<void> {
+  // SQLite stamps a save to the second, and a config cached in the same second
+  // as the save would look unchanged.
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await UserRepository.updateUser(account.uuid, PASSWORD, config);
+  // Another replica's view of a saved config is rechecked every 30 seconds.
+  vi.setSystemTime(Date.now() + 31_000);
+}
+
+let devices = 0;
+function authHeader(token?: string): string {
+  devices += 1;
+  return `MediaBrowser Client="Test", Device="Test", DeviceId="device-${devices}", Version="1"${token ? `, Token="${token}"` : ''}`;
+}
+
+async function call(
+  path: string,
+  init: { method?: string; token?: string; body?: unknown; ip?: string } = {}
+): Promise<{ status: number; body: any }> {
+  const res = await fetch(`${base}${path}`, {
+    method: init.method ?? (init.body ? 'POST' : 'GET'),
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Emby-Authorization': authHeader(init.token),
+      ...(init.ip ? { 'X-Forwarded-For': init.ip } : {}),
+    },
+    body: init.body ? JSON.stringify(init.body) : undefined,
+  });
+  const text = await res.text();
+  let body: unknown = text;
+  try {
+    body = JSON.parse(text);
+  } catch {}
+  return { status: res.status, body };
+}
+
+let ips = 0;
+/** A public address per test, so the per-address limit of one does not reach another. */
+function newIp(): string {
+  ips += 1;
+  return `203.0.113.${ips}`;
+}
+
+function signIn(address: string, pw: string, ip = newIp(), name = '') {
+  return call(`/jellyfin/p/${address}/Users/AuthenticateByName`, {
+    body: { Username: name, Pw: pw },
+    ip,
+  });
+}
+
+describe('PIN-only sign-in on a personal address', () => {
+  it('signs the primary user in with a 4-digit PIN when the minimum is 4', async () => {
+    const account = await newAccount();
+    const res = await signIn(account.address, OWNER_PIN);
+    expect(res.status).toBe(200);
+    expect(res.body.User.Id).toBe(personaUserId(account.uuid, ''));
+    expect(res.body.AccessToken).toBeTruthy();
+  });
+
+  it('refuses a 4-digit PIN with the default minimum of 6', async () => {
+    const account = await newAccount();
+    await setInstance({ JELLYFIN_PIN_MIN_LENGTH: '6' });
+    try {
+      expect((await signIn(account.address, OWNER_PIN)).status).toBe(401);
+    } finally {
+      await setInstance({ JELLYFIN_PIN_MIN_LENGTH: '4' });
+    }
+  });
+
+  it('locks the user out after five wrong PINs, even for the right one', async () => {
+    const account = await newAccount();
+    const ip = newIp();
+    for (let i = 0; i < 5; i++)
+      expect((await signIn(account.address, '0000', ip)).status).toBe(401);
+    expect((await signIn(account.address, OWNER_PIN, ip)).status).toBe(401);
+    // From elsewhere too: the limit is the user's, not the address's.
+    expect((await signIn(account.address, OWNER_PIN)).status).toBe(401);
+  });
+
+  it('keeps the password with a PIN working while PIN-only is locked out', async () => {
+    const account = await newAccount();
+    for (let i = 0; i < 6; i++) await signIn(account.address, '0000');
+    const res = await signIn(account.address, `${PASSWORD}/${OWNER_PIN}`);
+    expect(res.status).toBe(200);
+  });
+
+  it('limits one address across users', { timeout: 60_000 }, async () => {
+    const ip = newIp();
+    let refused = 0;
+    // 30 attempts an hour from one address, spread so no user is locked out.
+    for (let i = 0; i < 8; i++) {
+      const account = await newAccount();
+      for (let j = 0; j < 4; j++) {
+        if ((await signIn(account.address, '0000', ip)).status !== 401)
+          throw new Error('a wrong PIN signed in');
+      }
+      const res = await signIn(account.address, OWNER_PIN, ip);
+      if (res.status !== 200) refused += 1;
+    }
+    expect(refused).toBeGreaterThan(0);
+  });
+});
+
+describe('a PIN-only primary session', () => {
+  async function pinOnlySession() {
+    const account = await newAccount();
+    const res = await signIn(account.address, OWNER_PIN);
+    expect(res.status).toBe(200);
+    return { account, token: res.body.AccessToken as string };
+  }
+
+  async function passwordSession(account: Account) {
+    const res = await signIn(account.address, `${PASSWORD}/${OWNER_PIN}`);
+    expect(res.status).toBe(200);
+    return res.body.AccessToken as string;
+  }
+
+  it('sees only itself in activity and history, as any other user', async () => {
+    const { account, token } = await pinOnlySession();
+    const activity = await call('/jellyfin/AIOStreams/Activity', { token });
+    expect(activity.status).toBe(200);
+    expect(activity.body.users.map((u: any) => u.user.Id)).toEqual([
+      personaUserId(account.uuid, ''),
+    ]);
+    expect(activity.body.sessions).toEqual([]);
+    const kid = personaUserId(account.uuid, 'kid');
+    const history = await call(`/jellyfin/AIOStreams/History?userId=${kid}`, {
+      token,
+    });
+    expect(history.status).toBe(404);
+    const clear = await call('/jellyfin/AIOStreams/History/Clear', {
+      token,
+      body: { userId: kid },
+    });
+    expect(clear.status).toBe(404);
+  });
+
+  it('keeps every user for a session that proved the password', async () => {
+    const account = await newAccount();
+    const token = await passwordSession(account);
+    const activity = await call('/jellyfin/AIOStreams/Activity', { token });
+    expect(activity.body.users).toHaveLength(3);
+    const kid = personaUserId(account.uuid, 'kid');
+    const history = await call(`/jellyfin/AIOStreams/History?userId=${kid}`, {
+      token,
+    });
+    expect(history.status).toBe(200);
+  });
+
+  it('cannot read a hidden user', async () => {
+    const { account, token } = await pinOnlySession();
+    const guest = personaUserId(account.uuid, 'guest');
+    const res = await call(`/jellyfin/Users/${guest}`, { token });
+    expect(res.status).toBe(200);
+    // Falls back to the caller, as for any user asking for someone it cannot see.
+    expect(res.body.Id).toBe(personaUserId(account.uuid, ''));
+  });
+
+  it('ends when the address is renewed', async () => {
+    const { account, token } = await pinOnlySession();
+    expect((await call('/jellyfin/Users/Me', { token })).status).toBe(200);
+    await saveConfig(account, configWith({ address: newCode('r') }));
+    expect((await call('/jellyfin/Users/Me', { token })).status).toBe(401);
+  });
+
+  it('ends when the address is removed', async () => {
+    const { account, token } = await pinOnlySession();
+    await saveConfig(account, configWith({}));
+    expect((await call('/jellyfin/Users/Me', { token })).status).toBe(401);
+  });
+
+  it('ends when PIN-only sign-in is turned off, or the minimum outgrows its PIN', async () => {
+    const { token } = await pinOnlySession();
+    await setInstance({ JELLYFIN_PIN_SIGN_IN: 'false' });
+    try {
+      expect((await call('/jellyfin/Users/Me', { token })).status).toBe(401);
+    } finally {
+      await setInstance({ JELLYFIN_PIN_SIGN_IN: 'true' });
+    }
+    expect((await call('/jellyfin/Users/Me', { token })).status).toBe(200);
+    await setInstance({ JELLYFIN_PIN_MIN_LENGTH: '6' });
+    try {
+      expect((await call('/jellyfin/Users/Me', { token })).status).toBe(401);
+    } finally {
+      await setInstance({ JELLYFIN_PIN_MIN_LENGTH: '4' });
+    }
+  });
+
+  it('hands a device it approves no more than itself, and only while it stands', async () => {
+    const { account, token } = await pinOnlySession();
+    const pending = await quickConnectInitiate({
+      deviceId: 'tv-1',
+      device: 'TV',
+      name: 'Test',
+      version: '1',
+    } as ClientInfo);
+    const approved = await call(
+      `/jellyfin/QuickConnect/Authorize?code=${pending.code}`,
+      { method: 'POST', token }
+    );
+    expect(approved.body).toBe(true);
+    const device = await call('/jellyfin/Users/AuthenticateWithQuickConnect', {
+      body: { Secret: pending.secret },
+    });
+    expect(device.status).toBe(200);
+    const deviceToken = device.body.AccessToken as string;
+    const kid = personaUserId(account.uuid, 'kid');
+    expect(
+      (
+        await call(`/jellyfin/AIOStreams/History?userId=${kid}`, {
+          token: deviceToken,
+        })
+      ).status
+    ).toBe(404);
+    await saveConfig(account, configWith({ address: newCode('r') }));
+    expect(
+      (await call('/jellyfin/Users/Me', { token: deviceToken })).status
+    ).toBe(401);
+  });
+});
+
+describe('Quick Connect for a removed user', () => {
+  it('refuses instead of signing the device in as the primary user', async () => {
+    const account = await newAccount();
+    const guestSignIn = await signIn(
+      account.config.jellyfin!.personas![1].address!,
+      GUEST_PIN
+    );
+    expect(guestSignIn.status).toBe(200);
+    const pending = await quickConnectInitiate({
+      deviceId: 'tv-2',
+      device: 'TV',
+      name: 'Test',
+      version: '1',
+    } as ClientInfo);
+    const approved = await call(
+      `/jellyfin/QuickConnect/Authorize?code=${pending.code}`,
+      { method: 'POST', token: guestSignIn.body.AccessToken }
+    );
+    expect(approved.body).toBe(true);
+    const without = configWith({ address: account.address });
+    without.jellyfin!.personas = without.jellyfin!.personas!.filter(
+      (p) => p.id !== 'guest'
+    );
+    await saveConfig(account, without);
+    const device = await call('/jellyfin/Users/AuthenticateWithQuickConnect', {
+      body: { Secret: pending.secret },
+    });
+    expect(device.status).toBe(401);
+  });
+});
+
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+});
+afterAll(() => {
+  vi.useRealTimers();
+});

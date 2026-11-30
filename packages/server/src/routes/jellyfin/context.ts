@@ -19,6 +19,7 @@ import {
   mintToken,
   readToken,
   resolveConfigAlias,
+  makeUrlLogSafe,
   memoScope,
   personaUserId,
   recordClientAgent,
@@ -37,6 +38,7 @@ import {
   type LeafEvidence,
   listViews,
   type ParsedMeta,
+  type PinOnlyClaim,
   type TokenPayload,
   type ViewEntry,
   type UserData,
@@ -61,6 +63,11 @@ export interface JellyfinRequestContext {
   userId: string;
   /** Who is signed in; null for the account. */
   persona: JellyfinPersona | null;
+  /**
+   * Set when the primary user signed in with its PIN alone. Such a session acts
+   * for the primary user only, as any other user acts for itself.
+   */
+  pinOnly: PinOnlyClaim | null;
   /** Set for API-key requests, which act for any user the URL names. */
   apiKey: JellyfinApiKey | null;
   /** The history in use: the account's when the persona shares it. */
@@ -275,6 +282,7 @@ export async function userForToken(token: string): Promise<TokenUser | null> {
   const persona = payload.k ? personaById(userData, payload.k) : null;
   if (payload.k && !persona) return null;
   if ((payload.l ?? '') !== lockTag(userData, persona)) return null;
+  if (payload.n && (persona || !pinOnlyHolds(userData, payload.n))) return null;
   return {
     uuid,
     userData,
@@ -327,7 +335,7 @@ export function personaLocked(
 }
 
 /** The PIN hash of a persona, or of the account for `null`. */
-function lockOf(
+export function lockOf(
   userData: Pick<UserData, 'jellyfin'>,
   persona: JellyfinPersona | null
 ): string | undefined {
@@ -344,6 +352,39 @@ export function lockTag(
 ): string {
   const lock = lockOf(userData, persona);
   return lock ? getSimpleTextHash(lock).slice(0, 12) : '';
+}
+
+/** Identifies a sign-in address in a token without carrying it. */
+export function addressTag(address: string): string {
+  return getSimpleTextHash(`jellyfin-address:${address}`).slice(0, 12);
+}
+
+/** The claim a primary user's PIN-only session on its own address carries. */
+export function pinOnlyClaim(
+  userData: Pick<UserData, 'jellyfin'>,
+  pin: string
+): PinOnlyClaim | null {
+  const address = userData.jellyfin?.primary?.address;
+  return address ? { a: addressTag(address), l: pin.length } : null;
+}
+
+/**
+ * Whether a primary-user session that began with its PIN alone still stands:
+ * PIN-only sign-in is still on, the PIN is still long enough, and the address
+ * it was opened on is still the primary user's.
+ */
+export function pinOnlyHolds(
+  userData: Pick<UserData, 'jellyfin'>,
+  claim: PinOnlyClaim
+): boolean {
+  const address = userData.jellyfin?.primary?.address;
+  return (
+    appConfig.jellyfin.pinSignIn &&
+    typeof claim.l === 'number' &&
+    claim.l >= appConfig.jellyfin.pinMinLength &&
+    !!address &&
+    claim.a === addressTag(address)
+  );
 }
 
 /** Sent when the credential was right but a PIN is missing or wrong, so a client can ask for it. */
@@ -368,7 +409,14 @@ export async function userUnlocks(
   if (!pin) return false;
   const key = `${uuid}:${persona?.id ?? ''}`;
   if (!(await pinAttempts.take(key))) {
-    logger.warn({ uuid, persona: persona?.id }, 'user pin locked out');
+    logger.warn(
+      {
+        uuid,
+        userId: personaUserId(uuid, persona?.id ?? ''),
+        limit: 'with-password',
+      },
+      'user pin locked out'
+    );
     return false;
   }
   if (PERSONA_PIN_PATTERN.test(pin) && (await verifyHash(pin, lock))) {
@@ -528,7 +576,9 @@ async function buildContext(
   personaKey: string,
   keyClaim?: ApiKeyClaim,
   /** The token's PIN tag; absent when the context is not built from a token. */
-  lockClaim?: string
+  lockClaim?: string,
+  /** The token's PIN-only claim, on a primary-user session. */
+  pinOnly?: PinOnlyClaim
 ): Promise<JellyfinRequestContext | typeof UNKNOWN_USER | null> {
   const entry = await resolveConfigEntry(uuid, encryptedPassword);
   if (!entry) return null;
@@ -553,6 +603,7 @@ async function buildContext(
     if (personaKey && !persona) return null;
     if (lockClaim !== undefined && lockClaim !== lockTag(userData, persona))
       return null;
+    if (pinOnly && (persona || !pinOnlyHolds(userData, pinOnly))) return null;
   }
   const primaryVariants = userData.jellyfin?.primary?.variants ?? [];
   const request = buildVariantRequestContext(req, 'jellyfin');
@@ -625,6 +676,7 @@ async function buildContext(
     userData: finalUserData,
     userId,
     persona,
+    pinOnly: !keyClaim && !persona && pinOnly ? pinOnly : null,
     apiKey,
     watch,
     serverId: serverIdValue,
@@ -723,7 +775,8 @@ export const jellyfinContext: RequestHandler = async (req, res, next) => {
       client,
       payload?.k ?? '',
       payload?.a ? { id: payload.a, userId: urlUserId(req) } : undefined,
-      payload?.l ?? ''
+      payload?.l ?? '',
+      payload?.n
     );
     if (ctx === UNKNOWN_USER) {
       res.status(404).json({ Message: 'User not found' });
@@ -746,7 +799,7 @@ export const jellyfinContext: RequestHandler = async (req, res, next) => {
   } catch (error) {
     logger.error(
       {
-        path: req.originalUrl,
+        path: makeUrlLogSafe(req.originalUrl),
         err: error instanceof Error ? error.message : String(error),
       },
       'jellyfin context failed'
@@ -782,7 +835,7 @@ export function jf(
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       logger.error(
-        { path: req.originalUrl, err: msg },
+        { path: makeUrlLogSafe(req.originalUrl), err: msg },
         'jellyfin handler failed'
       );
       if (!res.headersSent) res.status(500).json({ Message: msg });
@@ -805,7 +858,7 @@ export function jfOptional(
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       logger.error(
-        { path: req.originalUrl, err: msg },
+        { path: makeUrlLogSafe(req.originalUrl), err: msg },
         'jellyfin handler failed'
       );
       if (!res.headersSent) res.status(500).json({ Message: msg });

@@ -99,19 +99,23 @@ function ownsScope(user: WebUser): boolean {
 }
 
 /**
- * Who the caller may read here: a persona only itself, the configuration's own
- * user everyone, as it is the one that holds the personas.
+ * Whether the caller acts for every user: the configuration's own user, as it
+ * is the one that holds the personas, unless it signed in with its PIN alone.
  */
+function actsForAll(ctx: JellyfinRequestContext): boolean {
+  return !ctx.persona && !ctx.pinOnly;
+}
+
+/** Who the caller may read here: everyone when it acts for all, else only itself. */
 function visibleUsers(ctx: JellyfinRequestContext): WebUser[] {
   const users = usersOf(ctx);
-  if (!ctx.persona) return users;
-  return users.filter((u) => u.persona?.id === ctx.persona?.id);
+  if (actsForAll(ctx)) return users;
+  return users.filter((u) => isCaller(ctx, u));
 }
 
 /** A session that began with the configuration password, or is the account itself. */
 function provedPassword(ctx: JellyfinRequestContext): boolean {
-  const token = readToken(ctx.token);
-  return ctx.persona ? token?.o === 1 : token?.n !== 1;
+  return ctx.persona ? readToken(ctx.token)?.o === 1 : !ctx.pinOnly;
 }
 
 function isCaller(ctx: JellyfinRequestContext, user: WebUser): boolean {
@@ -197,9 +201,9 @@ router.get(
     const users = visibleUsers(ctx);
     const [counts, rows] = await Promise.all([
       WatchStateRepository.historyCounts(ctx.uuid),
-      ctx.persona
-        ? []
-        : WatchSessionRepository.listForUuid(ctx.uuid, SESSIONS_LIMIT),
+      actsForAll(ctx)
+        ? WatchSessionRepository.listForUuid(ctx.uuid, SESSIONS_LIMIT)
+        : [],
     ]);
     const idleSince =
       Date.now() - appConfig.watchState.sessionIdleTimeout * 1000;
@@ -516,10 +520,8 @@ router.post(
         user.persona,
         {
           provedPassword: provedPassword(ctx),
-          pinOnly:
-            !provedPassword(ctx) &&
-            needs !== 'password' &&
-            needs !== 'password-pin',
+          // Only reached as itself: anyone else's account needs the password.
+          pinOnly: user.persona ? null : ctx.pinOnly,
         }
       )
     );

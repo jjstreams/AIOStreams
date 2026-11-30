@@ -61,10 +61,13 @@ function PersonalAddress({
   url,
   pinSignIn,
   onRenew,
+  own = false,
 }: {
   url: string;
   pinSignIn: boolean;
   onRenew: () => void;
+  /** The primary user's, which is yours rather than someone else's. */
+  own?: boolean;
 }) {
   const copy = () =>
     copyToClipboard(url, {
@@ -74,14 +77,18 @@ function PersonalAddress({
   return (
     <div className="space-y-2">
       <TextInput
-        label="Their address"
+        label={own ? 'Your own address' : 'Their address'}
         value={url}
         readOnly
         onFocus={(e) => e.currentTarget.select()}
         help={
-          pinSignIn
-            ? 'Signs in this user alone, with their PIN. Works once you save, and a new address turns this one off.'
-            : 'Signs in this user alone. This instance asks for your password there, so approve their devices with Quick Connect instead. Works once you save, and a new address turns this one off.'
+          own
+            ? pinSignIn
+              ? 'Signs in the primary user alone, with your PIN. Works once you save, and a new address turns this one off.'
+              : 'Signs in the primary user alone. This instance asks for your password there. Works once you save, and a new address turns this one off.'
+            : pinSignIn
+              ? 'Signs in this user alone, with their PIN. Works once you save, and a new address turns this one off.'
+              : 'Signs in this user alone. This instance asks for your password there, so approve their devices with Quick Connect instead. Works once you save, and a new address turns this one off.'
         }
       />
       <div className="flex flex-wrap gap-2">
@@ -588,6 +595,17 @@ export function JellyfinPersonas() {
       toast.error('A PIN is 4 to 12 digits.');
       return;
     }
+    if (
+      pinSignIn &&
+      primaryDraft.address &&
+      primaryDraft.lock &&
+      PIN_SHAPE.test(primaryDraft.lock) &&
+      primaryDraft.lock.length < pinOnlyLength
+    ) {
+      toast.warning(
+        `A PIN under ${pinOnlyLength} digits cannot sign in on your own address without your password.`
+      );
+    }
     const name = primaryDraft.name?.trim() || '';
     if (name && personas.some((p) => sameName(p.name, name))) {
       toast.error('Another user already has this name.');
@@ -817,6 +835,7 @@ export function JellyfinPersonas() {
             />
             {primaryDraft.address && (
               <PersonalAddress
+                own
                 url={`${baseUrl}/jellyfin/p/${primaryDraft.address}`}
                 pinSignIn={pinSignIn}
                 onRenew={() =>
