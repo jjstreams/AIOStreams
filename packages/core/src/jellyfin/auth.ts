@@ -17,6 +17,8 @@ export interface TokenPayload {
   a?: string;
   /** Set on a user session that began with the configuration password. */
   o?: 1;
+  /** Set on a primary-user session that began with its PIN alone. */
+  n?: 1;
   /** Tags the PIN the user had when signed in, so changing it signs them out. */
   l?: string;
   iat: number;
@@ -132,6 +134,8 @@ export interface QuickConnectEntry {
   uuid?: string;
   encryptedPassword?: string;
   persona?: string;
+  /** Approved by a primary-user session that began with its PIN alone. */
+  pinOnly?: true;
 }
 
 const QUICK_CONNECT_TTL = 10 * 60;
@@ -178,7 +182,12 @@ export function quickConnectByCode(
 
 export async function quickConnectAuthorize(
   code: string,
-  credentials: { uuid: string; encryptedPassword: string; persona?: string }
+  credentials: {
+    uuid: string;
+    encryptedPassword: string;
+    persona?: string;
+    pinOnly?: true;
+  }
 ): Promise<QuickConnectEntry | null> {
   const entry = await quickConnectByCode(code);
   if (!entry || entry.uuid) return null;

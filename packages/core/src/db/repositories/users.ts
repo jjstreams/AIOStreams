@@ -1,4 +1,5 @@
-﻿import { UserData, isPersonaLockHash } from '../schemas.js';
+﻿import { UserData } from '../schemas.js';
+import { hashUserLocks } from '../user-locks.js';
 import { getDb } from '../db.js';
 import { sql } from '../sql.js';
 import { config as appConfig } from '../../config/index.js';
@@ -156,7 +157,7 @@ export class UserRepository {
           tx,
           uuid,
           encryptedPassword,
-          validatedConfig.jellyfin?.personas ?? []
+          validatedConfig.jellyfin
         );
       });
       logger.info(`Created a new user with UUID: ${uuid}`);
@@ -401,7 +402,7 @@ export class UserRepository {
 
     const db = getDb();
     const current = await db.maybeOne<UserRow>(
-      sql`SELECT config_salt, password_hash FROM users WHERE uuid = ${uuid}`
+      sql`SELECT config, config_salt, password_hash FROM users WHERE uuid = ${uuid}`
     );
     if (!current) {
       throw new APIError(constants.ErrorCode.USER_INVALID_DETAILS);
@@ -442,10 +443,17 @@ export class UserRepository {
       );
     }
 
+    // Only to keep PIN hashes that a resent PIN still matches.
+    const stored = await this.decryptConfig(
+      current.config,
+      password,
+      current.config_salt
+    ).catch(() => null);
     const { encryptedConfig } = await this.encryptConfig(
       config.parentConfig?.uuid ? config : validatedConfig,
       password,
-      current.config_salt
+      current.config_salt,
+      stored
     );
 
     const encryptedPassword = encryptString(password);
@@ -462,7 +470,7 @@ export class UserRepository {
           tx,
           uuid,
           encryptedPassword.data,
-          validatedConfig.jellyfin?.personas ?? []
+          validatedConfig.jellyfin
         );
       });
       logger.info(`Updated user ${uuid} with an updated configuration`);
@@ -615,16 +623,12 @@ export class UserRepository {
   private static async encryptConfig(
     config: UserData,
     password: string,
-    salt?: string
+    salt?: string,
+    /** The config being replaced, whose PIN hashes a resent PIN keeps. */
+    stored?: UserData | null
   ): Promise<{ encryptedConfig: string; salt: string }> {
     // Every stored config passes here, so a PIN is never kept plain.
-    for (const user of [
-      config.jellyfin?.primary,
-      ...(config.jellyfin?.personas ?? []),
-    ]) {
-      if (user?.lock && !isPersonaLockHash(user.lock))
-        user.lock = await getTextHash(user.lock);
-    }
+    await hashUserLocks(config, stored);
     const { key, salt: saltUsed } = await deriveKey(
       `${password}:${appConfig.bootstrap.secretKey}`,
       salt

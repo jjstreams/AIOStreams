@@ -128,6 +128,12 @@ const UserLockSchema = z
   .regex(PERSONA_LOCK_PATTERN, 'A PIN must be 4 to 12 digits.')
   .optional();
 
+/** The code of a user's own sign-in address, `/jellyfin/p/<address>`. */
+const UserAddressSchema = z
+  .string()
+  .regex(/^[a-z0-9]{10,32}$/)
+  .optional();
+
 /** A user a Jellyfin client can sign in as. Shares the configuration's credential. */
 const JellyfinPersonaSchema = z.object({
   // Names the DB partition, so a rename must not touch it.
@@ -148,10 +154,7 @@ const JellyfinPersonaSchema = z.object({
   /** Kept out of the picker and apart from the other users; still usable by name. */
   hidden: z.boolean().optional(),
   /** The code of a hidden user's own sign-in address, `/jellyfin/p/<address>`. */
-  address: z
-    .string()
-    .regex(/^[a-z0-9]{10,32}$/)
-    .optional(),
+  address: UserAddressSchema,
   lock: UserLockSchema,
 });
 
@@ -194,6 +197,8 @@ const JellyfinSettingsFields = z.object({
       trackers: z.array(z.string().min(1)).max(50).optional(),
       /** Kept out of the picker; still signs in by name. */
       hidden: z.boolean().optional(),
+      /** Its own sign-in address, where its PIN alone signs it in. */
+      address: UserAddressSchema,
       lock: UserLockSchema,
     })
     .optional(),
@@ -271,6 +276,16 @@ const JellyfinSettingsFields = z.object({
 
 /** Per-configuration settings for the Jellyfin-compatible API. */
 const JellyfinSettings = JellyfinSettingsFields.superRefine((settings, ctx) => {
+  const primaryAddress = settings.primary?.address;
+  if (
+    primaryAddress &&
+    settings.personas?.some((p) => p.address === primaryAddress)
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Two users have the same sign-in address.',
+    });
+  }
   for (const persona of settings.personas ?? []) {
     if (persona.history === 'shared' && persona.trackers) {
       ctx.addIssue({
@@ -1944,6 +1959,8 @@ const StatusResponseSchema = z.object({
         maxPersonas: z.number(),
         /** Whether a user's PIN alone signs it in on a picker address. */
         pinSignIn: z.boolean().optional(),
+        /** Digits a PIN needs to sign in without the password. */
+        pinMinLength: z.number().optional(),
         /** Trackers one user syncs with at most. */
         maxTrackers: z.number(),
         /** The default wait for tracks on play; absent when nothing is probed. */

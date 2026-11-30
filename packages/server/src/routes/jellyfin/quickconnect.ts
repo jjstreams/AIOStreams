@@ -4,6 +4,7 @@ import {
   quickConnectAuthorize,
   quickConnectBySecret,
   quickConnectInitiate,
+  readToken,
 } from '@aiostreams/core';
 import { jf, jfOptional, qs } from './context.js';
 
@@ -73,6 +74,10 @@ router.post(
           uuid: ctx.uuid,
           encryptedPassword: ctx.encryptedPassword,
           persona: ctx.persona?.id,
+          // A device approved this way gets no more than the approver had.
+          ...(!ctx.persona && readToken(ctx.token)?.n === 1
+            ? { pinOnly: true as const }
+            : {}),
         })
       : null;
     res.json(!!entry);
