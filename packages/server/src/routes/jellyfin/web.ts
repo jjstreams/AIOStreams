@@ -42,6 +42,8 @@ import {
   withControls,
 } from './users.js';
 import { controllableDevices } from './remote.js';
+import { pinOnlyUnlocks } from './pin-sign-in.js';
+import { trustedClientKey } from '../../middlewares/ip.js';
 import {
   appReportsRateLimiter,
   jellyfinLoginRateLimiter,
@@ -147,12 +149,24 @@ async function passwordOpens(ctx: JellyfinRequestContext, password: string) {
 }
 
 async function secretOpens(
+  req: Request,
   ctx: JellyfinRequestContext,
   user: WebUser,
   needs: Secret,
   secret: string
 ): Promise<boolean> {
   if (needs === 'pin') {
+    // Reaching someone else by their PIN alone is a PIN-only sign-in, and is
+    // counted as one rather than against their password-and-PIN attempts.
+    if (!provedPassword(ctx) && !isCaller(ctx, user)) {
+      return pinOnlyUnlocks(
+        ctx.uuid,
+        ctx.userData,
+        user.persona,
+        secret,
+        trustedClientKey(req)
+      );
+    }
     return userUnlocks(ctx.uuid, ctx.userData, user.persona, secret);
   }
   if (needs === 'password') return passwordOpens(ctx, secret);
@@ -506,7 +520,9 @@ router.post(
       res.status(429).json({ Message: 'Too many attempts' });
       return;
     }
-    const allowed = needs ? await secretOpens(ctx, user, needs, secret) : true;
+    const allowed = needs
+      ? await secretOpens(req, ctx, user, needs, secret)
+      : true;
     if (!allowed) {
       res.status(401).json({ Message: 'Invalid password' });
       return;

@@ -36,13 +36,24 @@ import {
 } from '@aiostreams/core';
 import {
   PIN_ONLY_LIMITS,
-  pinOnlySignIn,
+  pinOnlySignIn as grantFor,
   pinSignsInAlone,
 } from './pin-sign-in.js';
 import { userUnlocks } from './context.js';
 import { pickerListed, pickerTarget } from './users.js';
 
 const ENC = 'encrypted-password';
+let clients = 0;
+
+/** Whether the PIN signs in; a fresh client per call unless one is named. */
+async function pinOnlySignIn(
+  mount: Parameters<typeof grantFor>[0],
+  target: Parameters<typeof grantFor>[1],
+  pin: string,
+  client = `client-${++clients}`
+): Promise<boolean> {
+  return (await grantFor(mount, target, pin, client)) !== null;
+}
 let counter = 0;
 
 /** A fresh uuid per test, so the lockout counter of one test does not reach another. */
@@ -245,5 +256,34 @@ describe('PIN-only per address', () => {
       if (await pinOnlySignIn(mount, target, '1234', ip)) allowed += 1;
     }
     expect(allowed).toBe(PIN_ONLY_LIMITS.ip.max);
+  });
+});
+
+describe('PIN-only grant for the primary user', () => {
+  it('carries a claim for the address it signed in on', async () => {
+    settings.jellyfin.pinMinLength = 4;
+    const userData = await configWith('4321');
+    const mount = mounted(nextUuid(), userData, PRIMARY_ADDRESS_USER);
+    const target = (await pickerTarget(mount, ''))!;
+    const grant = await grantFor(mount, target, '4321', 'client-claim');
+    expect(grant?.pinOnly).toEqual({ a: expect.any(String), l: 4 });
+  });
+
+  it('refuses the sign-in when no claim can be made', async () => {
+    settings.jellyfin.pinMinLength = 4;
+    const userData = await configWith('4321');
+    delete userData.jellyfin!.primary!.address;
+    const mount = mounted(nextUuid(), userData, PRIMARY_ADDRESS_USER);
+    const target = { userData, persona: null };
+    expect(await grantFor(mount, target, '4321', 'client-noclaim')).toBeNull();
+  });
+
+  it('hands a persona no claim', async () => {
+    settings.jellyfin.pinMinLength = 4;
+    const userData = await configWith('4321');
+    const mount = mounted(nextUuid(), userData, 'guest');
+    const target = (await pickerTarget(mount, ''))!;
+    const grant = await grantFor(mount, target, '4321', 'client-persona');
+    expect(grant).toEqual({ pinOnly: null });
   });
 });

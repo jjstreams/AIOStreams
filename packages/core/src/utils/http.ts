@@ -78,7 +78,8 @@ export function makeUrlLogSafe(url: string) {
     url
       .split('/')
       .map((component, i, parts) => {
-        if (i > 0 && parts[i - 1] === 'p' && component) {
+        // Express matches the mount's `/p/` in any case.
+        if (i > 0 && parts[i - 1].toLowerCase() === 'p' && component) {
           const query = component.search(/[?#]/);
           return query < 0
             ? maskSensitiveInfo(component)

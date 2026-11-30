@@ -6,9 +6,15 @@ import {
   personaUserId,
   verifyHash,
   type JellyfinPersona,
+  type PinOnlyClaim,
   type UserData,
 } from '@aiostreams/core';
-import { accountLocked, lockOf, personaLocked } from './context.js';
+import {
+  accountLocked,
+  lockOf,
+  personaLocked,
+  pinOnlyClaim,
+} from './context.js';
 import { attemptLimiter } from '../../middlewares/ratelimit.js';
 
 const logger = createLogger('jellyfin');
@@ -77,14 +83,14 @@ export function pinSignsInAlone(pin: string): boolean {
 async function takeAttempt(
   uuid: string,
   persona: JellyfinPersona | null,
-  ip: string | undefined
+  client: string
 ): Promise<boolean> {
   const key = `${uuid}:${persona?.id ?? ''}`;
   const spent = !(await shortAttempts.take(key))
     ? 'short'
     : !(await dailyAttempts.take(key))
       ? 'daily'
-      : ip && !(await ipAttempts.take(ip))
+      : !(await ipAttempts.take(client))
         ? 'ip'
         : null;
   if (!spent) return true;
@@ -97,28 +103,64 @@ async function takeAttempt(
 }
 
 /**
+ * Whether `pin` opens `persona` (the primary user for `null`) without the
+ * password, counted in the PIN-only windows. `client` is the trusted client
+ * address (`trustedClientKey`). Past a limit even the right PIN is refused
+ * until that window ends.
+ */
+export async function pinOnlyUnlocks(
+  uuid: string,
+  userData: Pick<UserData, 'jellyfin'>,
+  persona: JellyfinPersona | null,
+  pin: string,
+  client: string
+): Promise<boolean> {
+  const lock = lockOf(userData, persona);
+  if (!lock) return false;
+  if (!(await takeAttempt(uuid, persona, client))) return false;
+  if (!PERSONA_PIN_PATTERN.test(pin) || !(await verifyHash(pin, lock)))
+    return false;
+  // The right PIN is not a guess: the short window starts again and the day
+  // keeps counting only wrong ones.
+  const key = `${uuid}:${persona?.id ?? ''}`;
+  await Promise.all([shortAttempts.reset(key), dailyAttempts.release(key)]);
+  return true;
+}
+
+/** What a PIN-only sign-in hands its token: a primary user's claim, or none for a persona. */
+export interface PinOnlyGrant {
+  pinOnly: PinOnlyClaim | null;
+}
+
+/**
  * Whether `pin` alone signs `target` in on `mount`, whose credential stands in
- * for the password. The primary user holds the other users, so it signs in
- * this way only on its own address. Past a limit even the right PIN is
- * refused until that window ends.
+ * for the password; null when it does not. The primary user holds the other
+ * users, so it signs in this way only on its own address, and only with a
+ * claim that scopes its session.
  */
 export async function pinOnlySignIn(
   mount: PickerMount,
   target: PickerTarget,
   pin: string,
-  ip?: string
-): Promise<boolean> {
-  if (!appConfig.jellyfin.pinSignIn || !pinSignsInAlone(pin)) return false;
-  const locked = target.persona
-    ? personaLocked(target.persona)
-    : isPrimaryAddress(mount) && accountLocked(target.userData);
-  const lock = lockOf(target.userData, target.persona);
-  if (!locked || !lock) return false;
-  if (!(await takeAttempt(mount.uuid, target.persona, ip))) return false;
-  if (!(await verifyHash(pin, lock))) return false;
-  // The right PIN is not a guess: the short window starts again and the day
-  // keeps counting only wrong ones.
-  const key = `${mount.uuid}:${target.persona?.id ?? ''}`;
-  await Promise.all([shortAttempts.reset(key), dailyAttempts.release(key)]);
-  return true;
+  client: string
+): Promise<PinOnlyGrant | null> {
+  if (!appConfig.jellyfin.pinSignIn || !pinSignsInAlone(pin)) return null;
+  let pinOnly: PinOnlyClaim | null = null;
+  if (target.persona) {
+    if (!personaLocked(target.persona)) return null;
+  } else {
+    if (!isPrimaryAddress(mount) || !accountLocked(target.userData))
+      return null;
+    // Without a claim the session would act for every user.
+    pinOnly = pinOnlyClaim(target.userData, pin);
+    if (!pinOnly) return null;
+  }
+  const opened = await pinOnlyUnlocks(
+    mount.uuid,
+    target.userData,
+    target.persona,
+    pin,
+    client
+  );
+  return opened ? { pinOnly } : null;
 }

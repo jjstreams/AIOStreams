@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { config as appConfig, createLogger } from '@aiostreams/core';
 import proxyaddr from 'proxy-addr';
+import { ipKeyGenerator } from 'express-rate-limit';
 import { isIP } from 'net';
 
 const logger = createLogger('server');
@@ -35,6 +36,18 @@ export function isTrustedIp(addr: string | undefined): boolean {
     compiledFor = list;
   }
   return compiledTrust(addr, 0);
+}
+
+/**
+ * Who is asking, for counting attempts at a secret: the address the trusted
+ * proxies vouch for, else the socket peer. Never a header the client sets
+ * itself, which it could vary or leave out. An IPv6 client counts as its /56,
+ * as in the rate limiters.
+ */
+export function trustedClientKey(req: Request): string {
+  const address =
+    proxyaddr(req, isTrustedIp) || req.socket?.remoteAddress || 'unknown';
+  return ipKeyGenerator(address);
 }
 
 const isPrivateIp = (ip?: string) => {

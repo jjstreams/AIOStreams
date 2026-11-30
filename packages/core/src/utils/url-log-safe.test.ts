@@ -12,6 +12,9 @@ describe('makeUrlLogSafe', () => {
     `/p/${CODE}/web/index.html`,
     `/jellyfin/p/${CODE}?api_key=x`,
     `/jellyfin/p/${CODE}`,
+    // Express matches the mount in any case.
+    `/jellyfin/P/${CODE}/Users/Me`,
+    `/P/${CODE}`,
   ]) {
     it(`hides the sign-in address in ${path.replace(CODE, '<code>')}`, () => {
       const safe = makeUrlLogSafe(path);

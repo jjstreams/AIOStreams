@@ -67,7 +67,7 @@ function newCode(prefix: string): string {
   return `${prefix}${String(codes).padStart(10 - prefix.length, '0')}`;
 }
 
-function configWith(owner: { address?: string }): UserData {
+function configWith(owner: { address?: string }, kidLock?: string): UserData {
   return {
     addonName: 'Household',
     presets: [],
@@ -76,7 +76,7 @@ function configWith(owner: { address?: string }): UserData {
     jellyfin: {
       primary: { name: 'Owner', lock: OWNER_PIN, ...owner },
       personas: [
-        { id: 'kid', name: 'Kid', history: 'own' },
+        { id: 'kid', name: 'Kid', history: 'own', lock: kidLock },
         {
           id: 'guest',
           name: 'Guest',
@@ -96,9 +96,9 @@ interface Account {
   config: UserData;
 }
 
-async function newAccount(): Promise<Account> {
+async function newAccount(kidLock?: string): Promise<Account> {
   const address = newCode('o');
-  const config = configWith({ address });
+  const config = configWith({ address }, kidLock);
   const { uuid } = await UserRepository.createUser(
     structuredClone(config),
     PASSWORD
@@ -123,7 +123,13 @@ function authHeader(token?: string): string {
 
 async function call(
   path: string,
-  init: { method?: string; token?: string; body?: unknown; ip?: string } = {}
+  init: {
+    method?: string;
+    token?: string;
+    body?: unknown;
+    ip?: string;
+    headers?: Record<string, string>;
+  } = {}
 ): Promise<{ status: number; body: any }> {
   const res = await fetch(`${base}${path}`, {
     method: init.method ?? (init.body ? 'POST' : 'GET'),
@@ -131,6 +137,7 @@ async function call(
       'Content-Type': 'application/json',
       'X-Emby-Authorization': authHeader(init.token),
       ...(init.ip ? { 'X-Forwarded-For': init.ip } : {}),
+      ...init.headers,
     },
     body: init.body ? JSON.stringify(init.body) : undefined,
   });
@@ -149,10 +156,17 @@ function newIp(): string {
   return `203.0.113.${ips}`;
 }
 
-function signIn(address: string, pw: string, ip = newIp(), name = '') {
+function signIn(
+  address: string,
+  pw: string,
+  ip: string | undefined = newIp(),
+  name = '',
+  headers?: Record<string, string>
+) {
   return call(`/jellyfin/p/${address}/Users/AuthenticateByName`, {
     body: { Username: name, Pw: pw },
     ip,
+    headers,
   });
 }
 
@@ -363,4 +377,79 @@ beforeAll(() => {
 });
 afterAll(() => {
   vi.useRealTimers();
+});
+
+describe('switching users without having proved the password', () => {
+  const KID_PIN = '2468';
+
+  async function pinOnlySession(account: Account) {
+    const res = await signIn(account.address, OWNER_PIN);
+    expect(res.status).toBe(200);
+    return res.body.AccessToken as string;
+  }
+
+  function switchTo(account: Account, token: string, pin: string) {
+    return call('/jellyfin/AIOStreams/Token', {
+      token,
+      body: { UserId: personaUserId(account.uuid, 'kid'), Pw: pin },
+    });
+  }
+
+  it('counts PINs for another user as PIN-only attempts', async () => {
+    const account = await newAccount(KID_PIN);
+    const token = await pinOnlySession(account);
+    const kid = await switchTo(account, token, KID_PIN);
+    expect(kid.status).toBe(200);
+    expect(kid.body.User.Id).toBe(personaUserId(account.uuid, 'kid'));
+    for (let i = 0; i < 5; i++)
+      expect((await switchTo(account, token, '0000')).status).toBe(401);
+    // The PIN-only windows are spent: the right PIN no longer opens it.
+    expect((await switchTo(account, token, KID_PIN)).status).toBe(401);
+  });
+
+  it("leaves that user's password-and-PIN sign-in alone", async () => {
+    const account = await newAccount(KID_PIN);
+    const token = await pinOnlySession(account);
+    for (let i = 0; i < 6; i++) await switchTo(account, token, '0000');
+    const res = await call('/jellyfin/Users/AuthenticateByName', {
+      body: { Username: `${account.uuid}/Kid`, Pw: `${PASSWORD}/${KID_PIN}` },
+    });
+    expect(res.status).toBe(200);
+  });
+});
+
+describe('the per-address PIN window', () => {
+  it(
+    'counts the connecting address, whatever a client claims to be',
+    {
+      timeout: 60_000,
+    },
+    async () => {
+      // No proxy is trusted, so forwarded headers name nobody.
+      await setInstance({ TRUSTED_IPS: '192.0.2.250' });
+      try {
+        let refused = 0;
+        let n = 0;
+        for (let i = 0; i < 9; i++) {
+          const account = await newAccount();
+          for (let j = 0; j < 4; j++) {
+            n += 1;
+            // Rotating, private and invalid values in every header the app reads.
+            await signIn(account.address, '0000', undefined, '', {
+              'X-Forwarded-For': `198.51.100.${n}`,
+              'X-AIOStreams-User-IP': n % 2 ? '10.0.0.1' : 'not-an-ip',
+              'X-Client-IP': `203.0.113.${200 + (n % 50)}`,
+            });
+          }
+          const res = await signIn(account.address, OWNER_PIN, undefined, '', {
+            'X-Forwarded-For': `198.51.100.${200 + i}`,
+          });
+          if (res.status !== 200) refused += 1;
+        }
+        expect(refused).toBeGreaterThan(0);
+      } finally {
+        await setInstance({ TRUSTED_IPS: 'loopback,linklocal,uniquelocal' });
+      }
+    }
+  );
 });

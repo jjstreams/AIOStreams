@@ -39,7 +39,6 @@ import {
   PIN_REQUIRED,
   personaLocked,
   lockTag,
-  pinOnlyClaim,
   pinOnlyHolds,
   userUnlocks,
   personasOf,
@@ -54,6 +53,7 @@ import { pickSource } from './playback.js';
 import { serverName } from './system.js';
 import { sessionIdOf } from './session-sockets.js';
 import { controllableDevices, type RemoteDevice } from './remote.js';
+import { trustedClientKey } from '../../middlewares/ip.js';
 import {
   isPrimaryAddress,
   pinOnlySignIn,
@@ -531,11 +531,11 @@ router.post(
       const byPin =
         own ??
         (mount && personaName ? await pickerTarget(mount, personaName) : null);
-      if (
-        !mount ||
-        !byPin ||
-        !(await pinOnlySignIn(mount, byPin, pw, req.userIp))
-      ) {
+      const grant =
+        mount && byPin
+          ? await pinOnlySignIn(mount, byPin, pw, trustedClientKey(req))
+          : null;
+      if (!mount || !byPin || !grant) {
         res.status(401).json({ Message: 'Invalid username or password' });
         return;
       }
@@ -556,7 +556,7 @@ router.post(
           mount.encryptedPassword,
           byPin.userData,
           byPin.persona,
-          { pinOnly: byPin.persona ? null : pinOnlyClaim(byPin.userData, pw) }
+          { pinOnly: grant.pinOnly }
         )
       );
       return;
