@@ -70,7 +70,7 @@ Sometimes the people you set up users for shouldn't know your configuration pass
 2. Give them the [**Address with a sign-in picker**](/apps/jellyfin#connecting-an-app), their user name and their PIN.
 3. They pick their user and enter the PIN as the password.
 
-This only works on the sign-in picker address or a [separate user's own address](#users-outside-your-household). The primary user signs in this way only on an address of its own, which a configuration can be given through the API (`jellyfin.primary.address`); elsewhere the primary user, and users without a PIN, still need your configuration password, and a shorter PIN only works together with it. Five attempts in 15 minutes, or 20 wrong PINs in a day, lock a user out of PIN-only sign-in until that window ends; signing in with your password and the PIN still works meanwhile. The primary user signed in with its PIN alone sees and controls only itself, like any other user. Anyone with the picker address or your install links who learns or guesses a PIN can sign in as that user, so pick PINs that aren't easy to guess.
+This only works on the sign-in picker address or a [separate user's own address](#users-outside-your-household). The primary user signs in this way only on an address of its own, which a configuration can be given through the API (`jellyfin.primary.address`); elsewhere the primary user, and users without a PIN, still need your configuration password, and a shorter PIN only works together with it. Five attempts in 15 minutes, or 20 wrong PINs in a day, lock a user out of PIN-only sign-in until that window ends, and one device or network gets 30 attempts an hour across all users; signing in with your password and the PIN still works meanwhile. The primary user signed in with its PIN alone sees and controls only itself, like any other user. Anyone with the picker address or your install links who learns or guesses a PIN can sign in as that user, so pick PINs that aren't easy to guess.
 
 ### Users outside your household
 
@@ -81,6 +81,8 @@ To share your setup with someone who shouldn't see your household, turn on **Kee
 - gets an address of their own, shown under the switch with a **Copy** button: `https://your-instance/jellyfin/p/<code>`.
 
 Give them only that address. It signs in that one user, doesn't show your other users, and has no secret in it, unlike the picker address and your install links. They sign in with their PIN if the instance [allows PIN-only sign-in](#letting-people-sign-in-with-only-their-pin); otherwise approve each of their devices with [Quick Connect](/apps/jellyfin#on-a-tv-quick-connect). The address starts working once you save, and **New address** replaces it, so a leaked one stops working.
+
+The code is 4 to 32 lowercase letters and digits, read the same in upper case. The configure page makes a random one of 10; through the API (`jellyfin.primary.address`, `jellyfin.personas[].address`) you can set a shorter one that is easier to type on a TV, which is also easier to guess. Before anyone signs in, an address shows only its code and your instance's name, and an address nobody has looks and fails exactly like a real one with a wrong PIN. Every sign-in attempt on an address nobody has counts towards the 30 PIN attempts an hour allowed from one device or network, so trying codes is as slow as trying PINs.
 
 Give a separate user their own history. A user that shares the primary user's history also sees its Continue Watching.
 

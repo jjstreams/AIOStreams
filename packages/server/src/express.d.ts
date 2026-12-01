@@ -16,7 +16,15 @@ declare global {
       jfClient?: ClientInfo;
       /** The configuration a picker address names. */
       /** `persona` is set on a user's own sign-in address. */
-      jfMount?: { uuid: string; encryptedPassword: string; persona?: string };
+      jfMount?: {
+        uuid: string;
+        encryptedPassword: string;
+        persona?: string;
+        /** The code of a user's own sign-in address, lowercase. */
+        address?: string;
+        /** A sign-in address no user has; see `unknownAddressSignIn`. */
+        unknown?: true;
+      };
     }
   }
 }

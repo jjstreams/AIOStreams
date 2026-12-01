@@ -131,7 +131,10 @@ const UserLockSchema = z
 /** The code of a user's own sign-in address, `/jellyfin/p/<address>`. */
 const UserAddressSchema = z
   .string()
-  .regex(/^[a-z0-9]{10,32}$/)
+  .regex(
+    /^[a-z0-9]{4,32}$/,
+    'An address must be 4 to 32 lowercase letters and digits.'
+  )
   .optional();
 
 /** A user a Jellyfin client can sign in as. Shares the configuration's credential. */

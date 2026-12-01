@@ -25,37 +25,54 @@ interface AddressRow {
   [k: string]: unknown;
 }
 
-/** Bounds how long a changed or removed address keeps working on a replica that did not write it. */
+/**
+ * Bounds how long a changed or removed address keeps working, and a new one
+ * stays unknown, on a replica that did not write it.
+ */
 const ADDRESS_TTL_MS = 15_000;
+/** Codes kept, found or not, least recently used dropped first. */
+const ADDRESS_CACHE_SIZE = 10_000;
 
 export class JellyfinAddressRepository {
-  /** Found addresses only, so probing for codes cannot grow it. */
+  /**
+   * Found and unknown codes alike, so a repeat request takes as long for
+   * either and probing does not reach the database each time. Bounded, so
+   * probing cannot grow it.
+   */
   private static cache = new Map<
     string,
-    { value: JellyfinAddressTarget; at: number }
+    { value: JellyfinAddressTarget | null; at: number }
   >();
 
   static async resolve(code: string): Promise<JellyfinAddressTarget | null> {
     const cached = this.cache.get(code);
-    if (cached && Date.now() - cached.at < ADDRESS_TTL_MS) return cached.value;
     this.cache.delete(code);
+    if (cached && Date.now() - cached.at < ADDRESS_TTL_MS) {
+      this.cache.set(code, cached);
+      return cached.value;
+    }
     const row = await getDb().maybeOne<AddressRow>(
       sql`SELECT uuid, persona, encrypted_password FROM jellyfin_user_addresses
            WHERE code = ${code}`
     );
-    if (!row) return null;
-    const value = {
-      uuid: row.uuid,
-      encryptedPassword: row.encrypted_password,
-      persona: row.persona,
-    };
+    const value = row
+      ? {
+          uuid: row.uuid,
+          encryptedPassword: row.encrypted_password,
+          persona: row.persona,
+        }
+      : null;
+    if (this.cache.size >= ADDRESS_CACHE_SIZE)
+      this.cache.delete(this.cache.keys().next().value!);
     this.cache.set(code, { value, at: Date.now() });
     return value;
   }
 
-  private static forget(uuid: string): void {
+  /** Drops what this replica holds for the configuration, and for codes it now has. */
+  private static forget(uuid: string, codes: string[] = []): void {
     for (const [code, entry] of this.cache)
-      if (entry.value.uuid === uuid) this.cache.delete(code);
+      if (entry.value?.uuid === uuid) this.cache.delete(code);
+    for (const code of codes) this.cache.delete(code);
   }
 
   /**
@@ -106,7 +123,10 @@ export class JellyfinAddressRepository {
             VALUES (${persona.address}, ${uuid}, ${persona.id}, ${encryptedPassword})`
       );
     }
-    this.forget(uuid);
+    this.forget(
+      uuid,
+      wanted.map((p) => p.address!)
+    );
   }
 
   /** Refreshes the stored blob after a password change, in the change's transaction. */

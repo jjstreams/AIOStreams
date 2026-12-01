@@ -332,6 +332,12 @@ router.get(
 router.get(
   ['/Users/:userId/Images/:type', '/Users/:userId/Images/:type/:index'],
   jfOptional(async (req, res, ctx) => {
+    // A user's own address lists nobody with an avatar before sign-in, and
+    // must answer alike whether or not anybody has it.
+    if (!ctx && req.jfMount?.address) {
+      res.status(404).end();
+      return;
+    }
     const wanted = param(req, 'userId').toLowerCase();
     const mount = ctx ? undefined : req.jfMount;
     const uuid = ctx?.uuid ?? mount?.uuid;

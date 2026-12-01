@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import {
   config as appConfig,
+  getTextHash,
   PERSONA_PIN_PATTERN,
   PRIMARY_ADDRESS_USER,
   verifyHash,
@@ -22,6 +24,8 @@ export interface PickerMount {
   encryptedPassword: string;
   /** A persona id, or `PRIMARY_ADDRESS_USER` on the primary user's own address. */
   persona?: string;
+  /** The code of a user's own address, lowercase. */
+  address?: string;
 }
 
 /** The user a picker sign-in names: a persona, or the primary user for `null`. */
@@ -73,6 +77,32 @@ export function pinSignsInAlone(pin: string): boolean {
   );
 }
 
+/** A bcrypt hash of a random secret, at the cost of a real PIN's or password's. */
+let decoyHash: Promise<string> | null = null;
+const decoy = () =>
+  (decoyHash ??= getTextHash(randomBytes(16).toString('hex')));
+
+/**
+ * The PIN compare a refused attempt does not get, against a hash nothing
+ * opens, so a refusal takes as long as a wrong PIN and tells nothing.
+ */
+async function decoyCompare(pin: string): Promise<void> {
+  if (PERSONA_PIN_PATTERN.test(pin)) await verifyHash(pin, await decoy());
+}
+
+/**
+ * An attempt that cannot open anything: it counts in the per-client window
+ * and costs a PIN compare, as an attempt that can does.
+ */
+async function decoyAttempt(
+  pin: string,
+  client: string,
+  who: { uuid: string; persona: JellyfinPersona | null } | null
+): Promise<void> {
+  await spendPinAttempt(ipAttempts, client, 'pin_client_hour', who);
+  await decoyCompare(pin);
+}
+
 /**
  * Spends one attempt, window by window, so one refused by the short window
  * does not also count towards the day. False once one is used up.
@@ -83,28 +113,11 @@ async function takeAttempt(
   client: string
 ): Promise<boolean> {
   const key = `${uuid}:${persona?.id ?? ''}`;
+  const who = { uuid, persona };
   return (
-    (await spendPinAttempt(
-      shortAttempts,
-      key,
-      'pin_user_15m',
-      uuid,
-      persona
-    )) &&
-    (await spendPinAttempt(
-      dailyAttempts,
-      key,
-      'pin_user_day',
-      uuid,
-      persona
-    )) &&
-    (await spendPinAttempt(
-      ipAttempts,
-      client,
-      'pin_client_hour',
-      uuid,
-      persona
-    ))
+    (await spendPinAttempt(shortAttempts, key, 'pin_user_15m', who)) &&
+    (await spendPinAttempt(dailyAttempts, key, 'pin_user_day', who)) &&
+    (await spendPinAttempt(ipAttempts, client, 'pin_client_hour', who))
   );
 }
 
@@ -123,7 +136,10 @@ export async function pinOnlyUnlocks(
 ): Promise<boolean> {
   const lock = lockOf(userData, persona);
   if (!lock) return false;
-  if (!(await takeAttempt(uuid, persona, client))) return false;
+  if (!(await takeAttempt(uuid, persona, client))) {
+    await decoyCompare(pin);
+    return false;
+  }
   if (!PERSONA_PIN_PATTERN.test(pin) || !(await verifyHash(pin, lock)))
     return false;
   // The right PIN is not a guess: the short window starts again and the day
@@ -151,15 +167,24 @@ export async function pinOnlySignIn(
   client: string
 ): Promise<PinOnlyGrant | null> {
   if (!appConfig.jellyfin.pinSignIn || !pinSignsInAlone(pin)) return null;
+  // A user this PIN cannot open costs what one it can does, as on an
+  // address nobody has.
+  const refuse = async () => {
+    await decoyAttempt(pin, client, {
+      uuid: mount.uuid,
+      persona: target.persona,
+    });
+    return null;
+  };
   let pinOnly: PinOnlyClaim | null = null;
   if (target.persona) {
-    if (!personaLocked(target.persona)) return null;
+    if (!personaLocked(target.persona)) return refuse();
   } else {
     if (!isPrimaryAddress(mount) || !accountLocked(target.userData))
-      return null;
+      return refuse();
     // Without a claim the session would act for every user.
     pinOnly = pinOnlyClaim(target.userData, pin);
-    if (!pinOnly) return null;
+    if (!pinOnly) return refuse();
   }
   const opened = await pinOnlyUnlocks(
     mount.uuid,
@@ -169,4 +194,26 @@ export async function pinOnlySignIn(
     client
   );
   return opened ? { pinOnly } : null;
+}
+
+/**
+ * A sign-in on a user's own address that names nobody, or a name the address
+ * does not take. It fails, as a wrong PIN on a real address does, after the
+ * same bcrypt work: the value tried as the configuration password (whole, and
+ * before its last slash), then as a PIN whether or not a window refuses it.
+ * Each attempt counts in the per-client window, so trying codes is as slow as
+ * trying PINs. Nothing else is touched.
+ */
+export async function unknownAddressSignIn(
+  pw: string,
+  client: string
+): Promise<null> {
+  const hash = await decoy();
+  await verifyHash(pw, hash);
+  const slash = pw.lastIndexOf('/');
+  if (slash > 0) await verifyHash(pw.slice(0, slash), hash);
+  if (appConfig.jellyfin.pinSignIn && pinSignsInAlone(pw))
+    await decoyAttempt(pw, client, null);
+  else await spendPinAttempt(ipAttempts, client, 'pin_client_hour', null);
+  return null;
 }

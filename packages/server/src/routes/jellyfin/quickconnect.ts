@@ -48,9 +48,10 @@ const initiate = jfOptional(async (req, res) => {
     deviceId: 'unknown',
     version: '0',
   };
-  // A sign-in address names its configuration; the bare mount names none,
-  // and its approval and sign-in are refused instead.
-  const mount = req.jfMount;
+  // A picker address names its configuration; the bare mount names none, and
+  // a user's own address must not tell whether it names one. Their approval
+  // and sign-in are refused instead.
+  const mount = req.jfMount?.address ? undefined : req.jfMount;
   const userData = mount
     ? await resolveConfig(mount.uuid, mount.encryptedPassword)
     : null;

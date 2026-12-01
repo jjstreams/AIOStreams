@@ -292,10 +292,15 @@ function mountOf(req: Request) {
   return req.jfMount ?? addressedConfig(req);
 }
 
-/** The signed-in configuration, else the one a picker address names. */
+/**
+ * The signed-in configuration, else the one a picker address names. A user's
+ * own address names none before sign-in, so it looks the same whether or not
+ * anybody has it.
+ */
 async function configOf(req: Request) {
   if (req.jf) return req.jf.userData;
   const mount = mountOf(req);
+  if (req.jfMount?.address) return null;
   return mount
     ? resolveConfig(mount.uuid, mount.encryptedPassword).catch(() => null)
     : null;

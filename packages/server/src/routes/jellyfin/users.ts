@@ -58,6 +58,7 @@ import { trustedClientKey } from '../../middlewares/ip.js';
 import {
   isPrimaryAddress,
   pinOnlySignIn,
+  unknownAddressSignIn,
   type PickerMount,
   type PickerTarget,
 } from './pin-sign-in.js';
@@ -409,10 +410,39 @@ function resolveSignIn(
   return null;
 }
 
+/**
+ * The one user a user's own address lists before sign-in, alike for every
+ * address, one nobody has included: named by its code, without an avatar, and
+ * with an id that tells nothing of the configuration or the user.
+ */
+export function addressUserDto(code: string) {
+  const now = new Date().toISOString();
+  return {
+    Name: code,
+    ServerId: instanceServerId(),
+    ServerName: serverName(),
+    Id: getSimpleTextHash(
+      `jellyfin-address-user:${instanceServerId()}:${code}`
+    ).slice(0, 32),
+    HasPassword: true,
+    HasConfiguredPassword: true,
+    HasConfiguredEasyPassword: false,
+    EnableAutoLogin: false,
+    LastLoginDate: now,
+    LastActivityDate: now,
+    Configuration: userConfiguration(),
+    Policy: userPolicy(),
+  };
+}
+
 router.get(
   '/Users/Public',
   jfOptional(async (req, res) => {
     const mount = req.jfMount;
+    if (mount?.address) {
+      res.json([addressUserDto(mount.address)]);
+      return;
+    }
     const userData = mount
       ? await resolveConfig(mount.uuid, mount.encryptedPassword)
       : null;
@@ -477,15 +507,17 @@ export async function pickerTarget(
     return persona ? { userData, persona } : null;
   }
   const wanted = name.trim().toLowerCase();
+  // The user an address lists before sign-in goes by the address's code.
+  const listedAs = !wanted || wanted === mount.address;
   if (isPrimaryAddress(mount)) {
     if (!userData.jellyfin?.primary?.address) return null;
-    return !wanted || wanted === accountName(userData).trim().toLowerCase()
+    return listedAs || wanted === accountName(userData).trim().toLowerCase()
       ? { userData, persona: null }
       : null;
   }
   const persona = personaById(userData, mount.persona);
   if (!persona?.hidden) return null;
-  return !wanted ||
+  return listedAs ||
     wanted === persona.id ||
     wanted === persona.name.trim().toLowerCase()
     ? { userData, persona }
@@ -504,6 +536,19 @@ router.post(
 
     const named = parseSignIn(username, mount);
     if (!named) {
+      res.status(401).json({ Message: 'Invalid username or password' });
+      return;
+    }
+    // On a user's own address, an address nobody has, a name the address does
+    // not take, or a configuration's uuid fails as a wrong PIN does, and at
+    // its cost: the uuid with the password signs in elsewhere.
+    if (
+      mount?.address &&
+      (mount.unknown ||
+        isConfigUuid(username) ||
+        !(await pickerTarget(mount, named.personaName)))
+    ) {
+      await unknownAddressSignIn(pw, trustedClientKey(req));
       res.status(401).json({ Message: 'Invalid username or password' });
       return;
     }
