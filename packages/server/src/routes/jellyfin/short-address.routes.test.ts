@@ -305,3 +305,140 @@ describe('an address nobody has', () => {
     }
   );
 });
+
+const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+
+async function timedSignIn(code: string, ip = newIp()): Promise<number> {
+  const start = performance.now();
+  const res = await signIn(code, '0000', ip);
+  expect(res.status).toBe(401);
+  return performance.now() - start;
+}
+
+/** The unknown address's median over the real one's. */
+function ratioOf(fake: number[], real: number[]): number {
+  return median(fake) / median(real);
+}
+
+describe('constant work on a refusal', () => {
+  const unknown = () => `y${newCode().slice(1)}`;
+
+  it(
+    'takes as long once a real user is locked out',
+    { timeout: 60_000 },
+    async () => {
+      const account = await newAccount();
+      // Five wrong PINs from as many places lock the user's short window.
+      for (let i = 0; i < 5; i++) await timedSignIn(account.owner);
+      const real: number[] = [];
+      const fake: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        real.push(await timedSignIn(account.owner));
+        fake.push(await timedSignIn(unknown()));
+      }
+      const ratio = ratioOf(fake, real);
+      expect(ratio).toBeGreaterThan(0.67);
+      expect(ratio).toBeLessThan(1.5);
+    }
+  );
+
+  it(
+    'takes as long once the client window is spent',
+    { timeout: 60_000 },
+    async () => {
+      const ip = newIp();
+      for (let i = 0; i < 30; i++) await timedSignIn(unknown(), ip);
+      // Signed in once elsewhere, so its configuration is loaded: the first
+      // sign-in after it falls out of the cache costs more, on its own.
+      const account = await newAccount();
+      expect((await signIn(account.owner, OWNER_PIN)).status).toBe(200);
+      const real: number[] = [];
+      const fake: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        real.push(await timedSignIn(account.owner, ip));
+        fake.push(await timedSignIn(unknown(), ip));
+      }
+      const ratio = ratioOf(fake, real);
+      expect(ratio).toBeGreaterThan(0.67);
+      expect(ratio).toBeLessThan(1.5);
+    }
+  );
+
+  it(
+    'counts a user without a PIN, and takes as long',
+    { timeout: 60_000 },
+    async () => {
+      const owner = newCode();
+      const guest = newCode();
+      const config = configWith(owner, guest);
+      delete config.jellyfin!.personas![0].lock;
+      await UserRepository.createUser(config, PASSWORD);
+      const ip = newIp();
+      const real: number[] = [];
+      const fake: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        real.push(await timedSignIn(guest, ip));
+        fake.push(await timedSignIn(unknown(), ip));
+      }
+      const ratio = ratioOf(fake, real);
+      expect(ratio).toBeGreaterThan(0.67);
+      expect(ratio).toBeLessThan(1.5);
+      // Ten spent here; twenty more and the window refuses even a right PIN.
+      for (let i = 0; i < 20; i++) await timedSignIn(guest, ip);
+      const account = await newAccount();
+      expect((await signIn(account.owner, OWNER_PIN, ip)).status).toBe(401);
+    }
+  );
+
+  it('fails a configuration uuid as a name, as on an unknown address', async () => {
+    const account = await newAccount();
+    const nobody = unknown();
+    const real = await signIn(
+      account.owner,
+      `${PASSWORD}/${OWNER_PIN}`,
+      newIp(),
+      account.uuid
+    );
+    const fake = await signIn(
+      nobody,
+      `${PASSWORD}/${OWNER_PIN}`,
+      newIp(),
+      account.uuid
+    );
+    expect(real.status).toBe(401);
+    expect(fake.text).toBe(real.text);
+  });
+
+  it('answers the avatar route alike, without looking the user up', async () => {
+    const account = await newAccount();
+    const nobody = unknown();
+    const id = personaUserId(account.uuid, '');
+    const real: number[] = [];
+    const fake: number[] = [];
+    for (let i = 0; i < 9; i++) {
+      let start = performance.now();
+      const r = await call(
+        `/jellyfin/p/${account.owner}/Users/${id}/Images/Primary`
+      );
+      real.push(performance.now() - start);
+      start = performance.now();
+      const f = await call(`/jellyfin/p/${nobody}/Users/${id}/Images/Primary`);
+      fake.push(performance.now() - start);
+      expect(r.status).toBe(404);
+      expect(f.status).toBe(404);
+      expect(f.text).toBe(r.text);
+    }
+    // Both are quick; neither resolves a configuration.
+    const ratio = ratioOf(fake, real);
+    expect(ratio).toBeGreaterThan(0.25);
+    expect(ratio).toBeLessThan(4);
+  });
+
+  it('finds an address made just after it was tried', async () => {
+    const owner = newCode();
+    expect((await call(`/jellyfin/p/${owner}/Users/Public`)).status).toBe(200);
+    expect((await signIn(owner, OWNER_PIN)).status).toBe(401);
+    await UserRepository.createUser(configWith(owner, newCode()), PASSWORD);
+    expect((await signIn(owner, OWNER_PIN)).status).toBe(200);
+  });
+});

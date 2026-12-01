@@ -539,12 +539,14 @@ router.post(
       res.status(401).json({ Message: 'Invalid username or password' });
       return;
     }
-    // On a user's own address, an address nobody has, or a name the address
-    // does not take, fails as a wrong PIN does and at its cost.
+    // On a user's own address, an address nobody has, a name the address does
+    // not take, or a configuration's uuid fails as a wrong PIN does, and at
+    // its cost: the uuid with the password signs in elsewhere.
     if (
       mount?.address &&
-      !isConfigUuid(username) &&
-      (mount.unknown || !(await pickerTarget(mount, named.personaName)))
+      (mount.unknown ||
+        isConfigUuid(username) ||
+        !(await pickerTarget(mount, named.personaName)))
     ) {
       await unknownAddressSignIn(pw, trustedClientKey(req));
       res.status(401).json({ Message: 'Invalid username or password' });
