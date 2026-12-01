@@ -17,6 +17,7 @@ import { resolveConfigCredentials } from '../../utils/basic-auth.js';
 import { createResponse } from '../../utils/responses.js';
 import {
   accountLocked,
+  configBlocked,
   resolveConfig,
   userUnlocks,
 } from '../jellyfin/context.js';
@@ -62,6 +63,16 @@ router.get('/info', (req, res) => {
   );
 });
 
+/** A blocked configuration signs nothing in; see `configBlocked`. */
+function blockedError(uuid: string, how: string): APIError {
+  logger.info({ uuid, how }, 'jellyfin sign-in refused: configuration blocked');
+  return new APIError(
+    constants.ErrorCode.UNAUTHORIZED,
+    undefined,
+    'This account is blocked'
+  );
+}
+
 /* Binds a code shown on a TV to the configuration the caller is signed in to. */
 router.post('/quickconnect/approve', async (req, res, next) => {
   try {
@@ -95,6 +106,10 @@ router.post('/quickconnect/approve', async (req, res, next) => {
     }
     await UserRepository.verifyUser(creds.uuid, creds.password);
     const config = await UserRepository.getUser(creds.uuid, creds.password);
+    if (config && (await configBlocked(creds.uuid, config))) {
+      next(blockedError(creds.uuid, 'quick-connect-approve'));
+      return;
+    }
     if (!parsed.data.persona && config) {
       if (
         !(await userUnlocks(creds.uuid, config, null, parsed.data.pin ?? ''))
@@ -384,6 +399,10 @@ router.post('/web/token', async (req, res, next) => {
     const userData = await resolveConfig(creds.uuid, enc.data);
     if (!userData) {
       next(new APIError(constants.ErrorCode.UNAUTHORIZED));
+      return;
+    }
+    if (await configBlocked(creds.uuid, userData)) {
+      next(blockedError(creds.uuid, 'web-token'));
       return;
     }
     if (accountLocked(userData)) {

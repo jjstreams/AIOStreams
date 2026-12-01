@@ -148,21 +148,32 @@ export function attemptLimiter(
   // Not MemoryStore: it hands back its live counter, which concurrent callers
   // would all read at its final value.
   const local = new Map<string, { hits: number; resetAt: number }>();
+  /**
+   * Spends an attempt and returns how many the key has used in its window,
+   * this one included. Past `max` it is refused; `max + 1` is the attempt
+   * that starts the lockout, which no concurrent caller shares.
+   */
+  const spend = async (key: string): Promise<number> => {
+    const store = sharedStore();
+    if (store) return (await store.increment(key)).totalHits;
+    const now = Date.now();
+    let entry = local.get(key);
+    if (!entry || entry.resetAt <= now) {
+      if (local.size >= 10_000)
+        for (const [k, e] of local) if (e.resetAt <= now) local.delete(k);
+      entry = { hits: 0, resetAt: now + windowMs };
+      local.set(key, entry);
+    }
+    return ++entry.hits;
+  };
   return {
+    spend,
     /** Spends an attempt; false once the key is past its limit. */
     async take(key: string): Promise<boolean> {
-      const store = sharedStore();
-      if (store) return (await store.increment(key)).totalHits <= max;
-      const now = Date.now();
-      let entry = local.get(key);
-      if (!entry || entry.resetAt <= now) {
-        if (local.size >= 10_000)
-          for (const [k, e] of local) if (e.resetAt <= now) local.delete(k);
-        entry = { hits: 0, resetAt: now + windowMs };
-        local.set(key, entry);
-      }
-      return ++entry.hits <= max;
+      return (await spend(key)) <= max;
     },
+    /** The most attempts a window allows. */
+    max,
     async reset(key: string): Promise<void> {
       const store = sharedStore();
       if (store) await store.resetKey(key);
@@ -180,6 +191,8 @@ export function attemptLimiter(
     },
   };
 }
+
+export type AttemptLimiter = ReturnType<typeof attemptLimiter>;
 
 const userApiRateLimiter = lazyLimiter(
   () => appConfig.rateLimits.userApi,

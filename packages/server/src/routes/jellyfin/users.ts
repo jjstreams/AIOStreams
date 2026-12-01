@@ -37,6 +37,7 @@ import {
   personaByName,
   accountLocked,
   PIN_REQUIRED,
+  refusedAsBlocked,
   personaLocked,
   lockTag,
   pinOnlyHolds,
@@ -539,6 +540,8 @@ router.post(
         res.status(401).json({ Message: 'Invalid username or password' });
         return;
       }
+      if (await refusedAsBlocked(res, mount.uuid, byPin.userData, 'pin'))
+        return;
       const client = clientOf(req);
       logger.info(
         {
@@ -568,6 +571,7 @@ router.post(
       res.status(401).json({ Message: 'Invalid username or password' });
       return;
     }
+    if (await refusedAsBlocked(res, uuid, userData, 'password')) return;
     // On a picker address the account also answers to its alias, after its users.
     const signIn = own
       ? { persona: own.persona }
@@ -625,6 +629,8 @@ router.post(
       res.status(401).json({ Message: 'Configuration is no longer valid' });
       return;
     }
+    if (await refusedAsBlocked(res, entry.uuid, userData, 'quick-connect'))
+      return;
     const persona = entry.persona ? personaById(userData, entry.persona) : null;
     // The approval was for that user alone, never for the account.
     if (entry.persona && !persona) {

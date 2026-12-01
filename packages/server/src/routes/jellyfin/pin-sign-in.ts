@@ -1,9 +1,7 @@
 import {
   config as appConfig,
-  createLogger,
   PERSONA_PIN_PATTERN,
   PRIMARY_ADDRESS_USER,
-  personaUserId,
   verifyHash,
   type JellyfinPersona,
   type PinOnlyClaim,
@@ -14,10 +12,9 @@ import {
   lockOf,
   personaLocked,
   pinOnlyClaim,
+  spendPinAttempt,
 } from './context.js';
 import { attemptLimiter } from '../../middlewares/ratelimit.js';
-
-const logger = createLogger('jellyfin');
 
 /** A picker address: the configuration it names, and on a user's own address that user. */
 export interface PickerMount {
@@ -78,7 +75,7 @@ export function pinSignsInAlone(pin: string): boolean {
 
 /**
  * Spends one attempt, window by window, so one refused by the short window
- * does not also count towards the day. False, and logged, once one is used up.
+ * does not also count towards the day. False once one is used up.
  */
 async function takeAttempt(
   uuid: string,
@@ -86,20 +83,29 @@ async function takeAttempt(
   client: string
 ): Promise<boolean> {
   const key = `${uuid}:${persona?.id ?? ''}`;
-  const spent = !(await shortAttempts.take(key))
-    ? 'short'
-    : !(await dailyAttempts.take(key))
-      ? 'daily'
-      : !(await ipAttempts.take(client))
-        ? 'ip'
-        : null;
-  if (!spent) return true;
-  // Stable and free of the address, so it can be alerted on.
-  logger.warn(
-    { uuid, userId: personaUserId(uuid, persona?.id ?? ''), limit: spent },
-    'user pin locked out'
+  return (
+    (await spendPinAttempt(
+      shortAttempts,
+      key,
+      'pin_user_15m',
+      uuid,
+      persona
+    )) &&
+    (await spendPinAttempt(
+      dailyAttempts,
+      key,
+      'pin_user_day',
+      uuid,
+      persona
+    )) &&
+    (await spendPinAttempt(
+      ipAttempts,
+      client,
+      'pin_client_hour',
+      uuid,
+      persona
+    ))
   );
-  return false;
 }
 
 /**

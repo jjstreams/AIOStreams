@@ -4,7 +4,10 @@ import {
   type StreamBan,
   type StreamBanScope,
 } from '../db/repositories/stream-sessions.js';
+import type { UserData } from '../db/schemas.js';
 import { createLogger } from '../logging/logger.js';
+import { BUILTIN_SERVICE } from '../utils/constants.js';
+import { parseCredential } from '../utils/auth.js';
 
 const logger = createLogger('streams');
 
@@ -14,9 +17,13 @@ const logger = createLogger('streams');
  * so it cannot await a query.
  */
 let cache: StreamBan[] = [];
+/** When the list was last read from the DB, successfully or not. */
+let refreshedAt = 0;
+let refreshing: Promise<void> | null = null;
 
 /** Replace the cached ban list from the DB. */
 export async function refreshStreamBans(): Promise<void> {
+  refreshedAt = Date.now();
   try {
     cache = await StreamSessionRepository.listBans();
   } catch (err) {
@@ -25,6 +32,19 @@ export async function refreshStreamBans(): Promise<void> {
       'failed to refresh stream bans; keeping last snapshot'
     );
   }
+}
+
+/**
+ * Rereads the list when it is older than `maxAgeMs`, for checks outside the
+ * stream flush, which refreshes an idle replica only once a minute. Concurrent
+ * callers share one read.
+ */
+export async function freshStreamBans(maxAgeMs: number): Promise<void> {
+  if (Date.now() - refreshedAt <= maxAgeMs) return;
+  refreshing ??= refreshStreamBans().finally(() => {
+    refreshing = null;
+  });
+  await refreshing;
 }
 
 function isLive(ban: StreamBan, now: number): boolean {
@@ -48,6 +68,58 @@ export function findStreamBan(
     if (targetKey && ban.targetKey === targetKey) target = ban;
   }
   return target;
+}
+
+type ConfigIdentity = Pick<UserData, 'proxy' | 'services' | 'presets'>;
+
+const configUsernames = new WeakMap<object, string[]>();
+
+/**
+ * The AIOSTREAMS_AUTH usernames a configuration streams as, which its streams
+ * are counted and banned under: the built-in proxy's credentials and every
+ * service or addon carrying an AIOStreams auth token.
+ */
+export function configStreamUsernames(userData: ConfigIdentity): string[] {
+  const known = configUsernames.get(userData);
+  if (known) return known;
+  const credentials: unknown[] = [];
+  if (userData.proxy?.id === BUILTIN_SERVICE)
+    credentials.push(userData.proxy.credentials);
+  for (const service of userData.services ?? [])
+    credentials.push(service.credentials?.aiostreamsAuth);
+  for (const preset of userData.presets ?? [])
+    credentials.push(preset.options?.aiostreamsAuth);
+  const names = [
+    ...new Set(
+      credentials
+        .map((c) =>
+          typeof c === 'string' ? parseCredential(c)?.username : undefined
+        )
+        .filter((name): name is string => !!name)
+    ),
+  ];
+  configUsernames.set(userData, names);
+  return names;
+}
+
+/**
+ * A ban that covers the whole configuration: a `user` ban on one of the
+ * usernames it streams as, or on its uuid. A `target` ban blocks one stream
+ * and never the configuration.
+ */
+export function findConfigBan(
+  uuid: string,
+  userData: ConfigIdentity,
+  now = Date.now()
+): StreamBan | undefined {
+  const lowered = uuid.toLowerCase();
+  const names = configStreamUsernames(userData);
+  return cache.find(
+    (ban) =>
+      ban.scope === 'user' &&
+      isLive(ban, now) &&
+      (ban.username.toLowerCase() === lowered || names.includes(ban.username))
+  );
 }
 
 export interface CreateStreamBanInput {

@@ -15,9 +15,26 @@ const settings = vi.hoisted(() => {
 
 const configs = vi.hoisted(() => new Map<string, unknown>());
 
+/** The 'jellyfin' logger, where lockouts are logged. */
+const log = vi.hoisted(() => {
+  const logger: Record<string, unknown> = {};
+  for (const level of ['trace', 'debug', 'info', 'warn', 'error', 'fatal'])
+    logger[level] = vi.fn();
+  logger.child = () => logger;
+  return logger as Record<
+    'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal',
+    ReturnType<typeof vi.fn>
+  >;
+});
+
 vi.mock('@aiostreams/core', async (importOriginal) => {
   const core = await importOriginal<typeof import('@aiostreams/core')>();
-  return { ...core, config: settings };
+  return {
+    ...core,
+    config: settings,
+    createLogger: (scope: string) =>
+      scope === 'jellyfin' ? log : core.createLogger(scope),
+  };
 });
 
 vi.mock('./context.js', async (importOriginal) => {
@@ -285,5 +302,83 @@ describe('PIN-only grant for the primary user', () => {
     const target = (await pickerTarget(mount, ''))!;
     const grant = await grantFor(mount, target, '4321', 'client-persona');
     expect(grant).toEqual({ pinOnly: null });
+  });
+});
+
+describe('lockout log', () => {
+  beforeEach(() => {
+    log.warn.mockClear();
+    log.debug.mockClear();
+    settings.jellyfin.pinMinLength = 4;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const lockouts = () =>
+    log.warn.mock.calls
+      .filter(([, msg]) => msg === 'user pin locked out')
+      .map(([fields]) => fields);
+  const refusals = () =>
+    log.debug.mock.calls.filter(([, msg]) => msg === 'user pin attempt refused')
+      .length;
+
+  it('logs a PIN-only lockout once, on the attempt that starts it', async () => {
+    const userData = await configWith('1234');
+    const uuid = nextUuid();
+    const mount = mounted(uuid, userData, 'guest');
+    const target = (await pickerTarget(mount, ''))!;
+    for (let i = 0; i < PIN_ONLY_LIMITS.short.max; i++)
+      await pinOnlySignIn(mount, target, '9999');
+    expect(lockouts()).toEqual([]);
+    for (let i = 0; i < 3; i++) await pinOnlySignIn(mount, target, '1234');
+    expect(lockouts()).toEqual([
+      { uuid, userId: expect.any(String), limit: 'pin_user_15m' },
+    ]);
+    expect(refusals()).toBe(2);
+    expect(JSON.stringify(lockouts())).not.toContain('guest00001');
+  });
+
+  it('logs the daily lockout once', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const userData = await configWith('1234');
+    const mount = mounted(nextUuid(), userData, 'guest');
+    const target = (await pickerTarget(mount, ''))!;
+    const short = PIN_ONLY_LIMITS.short;
+    let wrong = 0;
+    while (wrong < PIN_ONLY_LIMITS.daily.max) {
+      for (let i = 0; i < short.max - 1; i++) {
+        await pinOnlySignIn(mount, target, '9999');
+        wrong += 1;
+      }
+      vi.setSystemTime(Date.now() + (short.windowSeconds + 1) * 1000);
+    }
+    expect(lockouts()).toEqual([]);
+    for (let i = 0; i < 3; i++) await pinOnlySignIn(mount, target, '1234');
+    expect(lockouts().map((f) => f.limit)).toEqual(['pin_user_day']);
+  });
+
+  it('logs the per-client lockout once', async () => {
+    const ip = '198.51.100.9';
+    for (let i = 0; i < PIN_ONLY_LIMITS.ip.max + 3; i++) {
+      const userData = await configWith('1234');
+      const mount = mounted(nextUuid(), userData, 'guest');
+      const target = (await pickerTarget(mount, ''))!;
+      await pinOnlySignIn(mount, target, '1234', ip);
+    }
+    expect(lockouts().map((f) => f.limit)).toEqual(['pin_client_hour']);
+  });
+
+  it('logs the PIN after the password once, as password_user', async () => {
+    const userData = await configWith('1234');
+    const uuid = nextUuid();
+    for (let i = 0; i < 5; i++)
+      expect(await userUnlocks(uuid, userData, null, '9999')).toBe(false);
+    expect(lockouts()).toEqual([]);
+    for (let i = 0; i < 3; i++)
+      expect(await userUnlocks(uuid, userData, null, '1234')).toBe(false);
+    expect(lockouts()).toEqual([
+      { uuid, userId: expect.any(String), limit: 'password_user' },
+    ]);
   });
 });

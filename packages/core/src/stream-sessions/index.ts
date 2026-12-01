@@ -11,8 +11,11 @@ export {
   type AdmissionInput,
 } from './limits.js';
 export {
+  configStreamUsernames,
   createStreamBan,
+  findConfigBan,
   findStreamBan,
+  freshStreamBans,
   liftStreamBan,
   listStreamBans,
   refreshStreamBans,
