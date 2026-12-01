@@ -9,6 +9,8 @@ import {
   constants,
   createLogger,
   extractAuth,
+  findConfigBan,
+  freshStreamBans,
   getDb,
   getSimpleTextHash,
   isConfigUuid,
@@ -46,7 +48,10 @@ import {
 } from '@aiostreams/core';
 import { syncUserDataUrls } from '../../utils/syncUserData.js';
 import { buildVariantRequestContext } from '../../utils/variant-context.js';
-import { attemptLimiter } from '../../middlewares/ratelimit.js';
+import {
+  attemptLimiter,
+  type AttemptLimiter,
+} from '../../middlewares/ratelimit.js';
 
 const logger = createLogger('jellyfin');
 
@@ -259,6 +264,35 @@ export async function resolveConfigFor(
   return entry ? { uuid, userData: entry.userData } : null;
 }
 
+/** How stale the ban list may be on a Jellyfin check, on a replica whose streams are idle. */
+const BAN_MAX_AGE_MS = 10_000;
+
+/**
+ * Whether a stream ban covering the whole configuration is in force. While it
+ * is, the configuration's Jellyfin tokens open nothing and nobody signs in to
+ * it; once lifted, the same tokens work again. Reads a cached ban list.
+ */
+export async function configBlocked(
+  uuid: string,
+  userData: UserData
+): Promise<boolean> {
+  await freshStreamBans(BAN_MAX_AGE_MS);
+  return !!findConfigBan(uuid, userData);
+}
+
+/** Sends the refusal for a blocked configuration's sign-in; true when it did. */
+export async function refusedAsBlocked(
+  res: Response,
+  uuid: string,
+  userData: UserData,
+  how: string
+): Promise<boolean> {
+  if (!(await configBlocked(uuid, userData))) return false;
+  logger.info({ uuid, how }, 'jellyfin sign-in refused: configuration blocked');
+  res.status(401).json({ Message: 'This account is blocked' });
+  return true;
+}
+
 export interface TokenUser {
   uuid: string;
   userData: UserData;
@@ -279,6 +313,7 @@ export async function userForToken(token: string): Promise<TokenUser | null> {
   const resolved = await resolveConfigFor(payload.u, payload.p);
   if (!resolved) return null;
   const { uuid, userData } = resolved;
+  if (await configBlocked(uuid, userData)) return null;
   const persona = payload.k ? personaById(userData, payload.k) : null;
   if (payload.k && !persona) return null;
   if ((payload.l ?? '') !== lockTag(userData, persona)) return null;
@@ -393,6 +428,35 @@ export const PIN_REQUIRED = 'PIN required';
 // Shared across replicas when Redis is set, so a guess cannot be spread over them.
 const pinAttempts = attemptLimiter(15 * 60, 5, 'jellyfin-pin');
 
+/** The PIN attempt limits, as named in the lockout log. */
+export type PinLimit =
+  'pin_user_15m' | 'pin_user_day' | 'pin_client_hour' | 'password_user';
+
+/**
+ * Spends one attempt on `limiter`; false once it is past its limit. Only the
+ * attempt that starts a lockout logs 'user pin locked out', so each lockout
+ * alerts once; later refusals in the same window are debug. Never logs the
+ * address.
+ */
+export async function spendPinAttempt(
+  limiter: AttemptLimiter,
+  key: string,
+  limit: PinLimit,
+  uuid: string,
+  persona: JellyfinPersona | null
+): Promise<boolean> {
+  const hits = await limiter.spend(key);
+  if (hits <= limiter.max) return true;
+  const fields = {
+    uuid,
+    userId: personaUserId(uuid, persona?.id ?? ''),
+    limit,
+  };
+  if (hits === limiter.max + 1) logger.warn(fields, 'user pin locked out');
+  else logger.debug(fields, 'user pin attempt refused');
+  return false;
+}
+
 /**
  * Whether `pin` opens the user, a persona or the account for `null`. Past the
  * attempt limit even the right PIN is refused for a while.
@@ -408,17 +472,10 @@ export async function userUnlocks(
   // No PIN at all is a prompt, not a guess.
   if (!pin) return false;
   const key = `${uuid}:${persona?.id ?? ''}`;
-  if (!(await pinAttempts.take(key))) {
-    logger.warn(
-      {
-        uuid,
-        userId: personaUserId(uuid, persona?.id ?? ''),
-        limit: 'with-password',
-      },
-      'user pin locked out'
-    );
+  if (
+    !(await spendPinAttempt(pinAttempts, key, 'password_user', uuid, persona))
+  )
     return false;
-  }
   if (PERSONA_PIN_PATTERN.test(pin) && (await verifyHash(pin, lock))) {
     await pinAttempts.reset(key);
     return true;
@@ -582,6 +639,10 @@ async function buildContext(
 ): Promise<JellyfinRequestContext | typeof UNKNOWN_USER | null> {
   const entry = await resolveConfigEntry(uuid, encryptedPassword);
   if (!entry) return null;
+  if (await configBlocked(uuid, entry.userData)) {
+    logger.debug({ uuid }, 'jellyfin request refused: configuration blocked');
+    return null;
+  }
   let userData: UserData = { ...entry.userData, ip: req.userIp };
   const baseUserData = userData;
 

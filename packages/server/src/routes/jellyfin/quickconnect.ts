@@ -5,7 +5,13 @@ import {
   quickConnectBySecret,
   quickConnectInitiate,
 } from '@aiostreams/core';
-import { jf, jfOptional, qs } from './context.js';
+import {
+  jf,
+  jfOptional,
+  qs,
+  refusedAsBlocked,
+  resolveConfig,
+} from './context.js';
 
 const router: Router = Router({ mergeParams: true });
 
@@ -42,6 +48,18 @@ const initiate = jfOptional(async (req, res) => {
     deviceId: 'unknown',
     version: '0',
   };
+  // A sign-in address names its configuration; the bare mount names none,
+  // and its approval and sign-in are refused instead.
+  const mount = req.jfMount;
+  const userData = mount
+    ? await resolveConfig(mount.uuid, mount.encryptedPassword)
+    : null;
+  if (
+    mount &&
+    userData &&
+    (await refusedAsBlocked(res, mount.uuid, userData, 'quick-connect'))
+  )
+    return;
   res.json(toResult(await quickConnectInitiate(client)));
 });
 router.get('/QuickConnect/Initiate', initiate);
