@@ -17,6 +17,7 @@ import {
   isEncrypted,
   JellyfinAddressRepository,
   PERSONA_PIN_PATTERN,
+  PRIMARY_ADDRESS_USER,
   verifyHash,
   mintToken,
   readToken,
@@ -183,14 +184,20 @@ export async function resolvePickerAlias(
   );
 }
 
-const ADDRESS_CODE = /^[a-z0-9]{10,32}$/;
+const ADDRESS_CODE = /^[a-z0-9]{4,32}$/;
 
-/** The configuration a `/p/<code>` sign-in address names. */
-export async function resolveAddressCode(
-  code: string
-): Promise<{ uuid: string; encryptedPassword: string } | null> {
-  return ADDRESS_CODE.test(code)
-    ? JellyfinAddressRepository.resolve(code)
+/**
+ * The configuration a `/p/<code>` sign-in address names. Codes are lowercase,
+ * and a TV keyboard may capitalise what was typed.
+ */
+export async function resolveAddressCode(code: string): Promise<{
+  uuid: string;
+  encryptedPassword: string;
+  persona?: string;
+} | null> {
+  const lower = code.toLowerCase();
+  return ADDRESS_CODE.test(lower)
+    ? JellyfinAddressRepository.resolve(lower)
     : null;
 }
 
@@ -442,16 +449,18 @@ export async function spendPinAttempt(
   limiter: AttemptLimiter,
   key: string,
   limit: PinLimit,
-  uuid: string,
-  persona: JellyfinPersona | null
+  /** Who the attempt was for; null on an address nobody has. */
+  who: { uuid: string; persona: JellyfinPersona | null } | null
 ): Promise<boolean> {
   const hits = await limiter.spend(key);
   if (hits <= limiter.max) return true;
-  const fields = {
-    uuid,
-    userId: personaUserId(uuid, persona?.id ?? ''),
-    limit,
-  };
+  const fields = who
+    ? {
+        uuid: who.uuid,
+        userId: personaUserId(who.uuid, who.persona?.id ?? ''),
+        limit,
+      }
+    : { limit };
   if (hits === limiter.max + 1) logger.warn(fields, 'user pin locked out');
   else logger.debug(fields, 'user pin attempt refused');
   return false;
@@ -473,7 +482,10 @@ export async function userUnlocks(
   if (!pin) return false;
   const key = `${uuid}:${persona?.id ?? ''}`;
   if (
-    !(await spendPinAttempt(pinAttempts, key, 'password_user', uuid, persona))
+    !(await spendPinAttempt(pinAttempts, key, 'password_user', {
+      uuid,
+      persona,
+    }))
   )
     return false;
   if (PERSONA_PIN_PATTERN.test(pin) && (await verifyHash(pin, lock))) {
@@ -802,12 +814,19 @@ export const jellyfinContext: RequestHandler = async (req, res, next) => {
       }
       req.jfMount = target;
     } else if (params.code) {
-      const target = await resolveAddressCode(params.code);
-      if (!target) {
-        res.status(401).json({ Message: 'Unknown address' });
-        return;
-      }
-      req.jfMount = target;
+      // An address nobody has answers as one somebody has, so trying codes
+      // tells nothing: see `unknownAddressSignIn`.
+      const address = params.code.toLowerCase();
+      const target = await resolveAddressCode(address);
+      req.jfMount = target
+        ? { ...target, address }
+        : {
+            uuid: '',
+            encryptedPassword: '',
+            persona: PRIMARY_ADDRESS_USER,
+            address,
+            unknown: true,
+          };
     }
     if (
       payload &&

@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
   createStreamBan,
+  encryptString,
   initDb,
   initialiseConfig,
   liftStreamBan,
@@ -130,6 +131,12 @@ async function signedIn(account: Account): Promise<string> {
   return res.body.AccessToken as string;
 }
 
+/** The sign-in picker address, which carries the encrypted password. */
+function picker(account: Account): string {
+  const enc = encryptString(PASSWORD);
+  return `/jellyfin/${account.uuid}/${enc.data}`;
+}
+
 function basic(account: Account): Record<string, string> {
   return {
     Authorization: `Basic ${Buffer.from(`${account.uuid}:${PASSWORD}`).toString('base64')}`,
@@ -197,10 +204,16 @@ describe('a configuration under a user ban', () => {
       { body: { Username: '', Pw: OWNER_PIN } }
     );
     expect(byPin.status).toBe(401);
+    // The picker address, which holds the configuration's secret, refuses.
+    expect(
+      (await call(`${picker(account)}/QuickConnect/Initiate`)).status
+    ).toBe(401);
+    // A user's own address must not tell it exists, so a code is still
+    // handed out there; approving it is what is refused.
     expect(
       (await call(`/jellyfin/p/${account.address}/QuickConnect/Initiate`))
         .status
-    ).toBe(401);
+    ).toBe(200);
     expect(
       (
         await call(`/jellyfin/QuickConnect/Authorize?code=${later.code}`, {
@@ -243,6 +256,9 @@ describe('a configuration under a user ban', () => {
 
     await liftStreamBan(active.id);
     // Each of them works again, so each refusal above was the ban's.
+    expect(
+      (await call(`${picker(account)}/QuickConnect/Initiate`)).status
+    ).toBe(200);
     expect(
       (await call(`/jellyfin/p/${account.address}/QuickConnect/Initiate`))
         .status

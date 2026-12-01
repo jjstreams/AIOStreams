@@ -22,6 +22,20 @@ describe('makeUrlLogSafe', () => {
     });
   }
 
+  // A short address, typed in capitals on a TV, is masked all the same.
+  for (const code of ['ab12', 'AB12']) {
+    for (const path of [
+      `/jellyfin/p/${code}/Users/AuthenticateByName`,
+      `/jellyfin/P/${code}/web/`,
+      `/p/${code}`,
+    ]) {
+      it(`hides the 4-character address in ${path.replace(code, '<code>')}`, () => {
+        const safe = makeUrlLogSafe(path);
+        assert.ok(!safe.toLowerCase().includes('ab12'), safe);
+      });
+    }
+  }
+
   it('keeps the rest of the path readable', () => {
     const safe = makeUrlLogSafe(`/jellyfin/p/${CODE}/Users/Me`);
     assert.ok(safe.startsWith('/jellyfin/p/'), safe);

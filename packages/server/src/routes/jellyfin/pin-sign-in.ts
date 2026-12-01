@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import {
   config as appConfig,
+  getTextHash,
   PERSONA_PIN_PATTERN,
   PRIMARY_ADDRESS_USER,
   verifyHash,
@@ -22,6 +24,8 @@ export interface PickerMount {
   encryptedPassword: string;
   /** A persona id, or `PRIMARY_ADDRESS_USER` on the primary user's own address. */
   persona?: string;
+  /** The code of a user's own address, lowercase. */
+  address?: string;
 }
 
 /** The user a picker sign-in names: a persona, or the primary user for `null`. */
@@ -83,28 +87,11 @@ async function takeAttempt(
   client: string
 ): Promise<boolean> {
   const key = `${uuid}:${persona?.id ?? ''}`;
+  const who = { uuid, persona };
   return (
-    (await spendPinAttempt(
-      shortAttempts,
-      key,
-      'pin_user_15m',
-      uuid,
-      persona
-    )) &&
-    (await spendPinAttempt(
-      dailyAttempts,
-      key,
-      'pin_user_day',
-      uuid,
-      persona
-    )) &&
-    (await spendPinAttempt(
-      ipAttempts,
-      client,
-      'pin_client_hour',
-      uuid,
-      persona
-    ))
+    (await spendPinAttempt(shortAttempts, key, 'pin_user_15m', who)) &&
+    (await spendPinAttempt(dailyAttempts, key, 'pin_user_day', who)) &&
+    (await spendPinAttempt(ipAttempts, client, 'pin_client_hour', who))
   );
 }
 
@@ -169,4 +156,35 @@ export async function pinOnlySignIn(
     client
   );
   return opened ? { pinOnly } : null;
+}
+
+/** A bcrypt hash of a random secret, at the cost of a real PIN's or password's. */
+let decoyHash: Promise<string> | null = null;
+const decoy = () =>
+  (decoyHash ??= getTextHash(randomBytes(16).toString('hex')));
+
+/**
+ * A sign-in on a user's own address that names nobody, or a name the address
+ * does not take. It fails, as a wrong PIN on a real address does, after the
+ * same bcrypt work: the value tried as the configuration password (whole, and
+ * before its last slash), then as a PIN. Each attempt counts in the per-client
+ * window, so trying codes is as slow as trying PINs. Nothing else is touched.
+ */
+export async function unknownAddressSignIn(
+  pw: string,
+  client: string
+): Promise<null> {
+  const hash = await decoy();
+  await verifyHash(pw, hash);
+  const slash = pw.lastIndexOf('/');
+  if (slash > 0) await verifyHash(pw.slice(0, slash), hash);
+  const allowed = await spendPinAttempt(
+    ipAttempts,
+    client,
+    'pin_client_hour',
+    null
+  );
+  if (allowed && appConfig.jellyfin.pinSignIn && pinSignsInAlone(pw))
+    await verifyHash(pw, hash);
+  return null;
 }
