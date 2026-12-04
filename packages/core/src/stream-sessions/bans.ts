@@ -71,6 +71,24 @@ export function banVideoUrl(
     : undefined;
 }
 
+/** How stale the ban list may be when a video-banned user asks for a stream. */
+const BAN_VIDEO_MAX_AGE_MS = 10_000;
+
+/**
+ * The video for this user's refused streams, or undefined. Checked before any
+ * stream is opened, and rereads a ban list older than ten seconds so a new ban
+ * reaches an idle replica as fast as a Jellyfin check does.
+ */
+export async function streamBanVideo(
+  username: string
+): Promise<string | undefined> {
+  const { url, reasonPrefix } = appConfig.streams.banVideo;
+  if (!username || !url || !reasonPrefix) return undefined;
+  await freshStreamBans(BAN_VIDEO_MAX_AGE_MS);
+  const ban = findStreamBan(username);
+  return ban ? banVideoUrl(ban) : undefined;
+}
+
 /**
  * The ban covering this user (and optionally this target), or undefined. A
  * `user` ban outranks a `target` ban since it blocks strictly more, and a
@@ -129,7 +147,9 @@ export function configStreamUsernames(userData: ConfigIdentity): string[] {
 /**
  * A ban that covers the whole configuration: a `user` ban on one of the
  * usernames it streams as, or on its uuid. A `target` ban blocks one stream
- * and never the configuration, and a video ban only refuses its streams.
+ * and never the configuration. Video bans leave it signed in only when one of
+ * them covers a username it streams as, since only those send its streams to
+ * the video; a video ban on the uuid alone blocks like any other.
  */
 export function findConfigBan(
   uuid: string,
@@ -138,13 +158,17 @@ export function findConfigBan(
 ): StreamBan | undefined {
   const lowered = uuid.toLowerCase();
   const names = configStreamUsernames(userData);
-  return cache.find(
+  const covering = cache.filter(
     (ban) =>
       ban.scope === 'user' &&
       isLive(ban, now) &&
-      !banVideoUrl(ban) &&
       (ban.username.toLowerCase() === lowered || names.includes(ban.username))
   );
+  const plain = covering.find((ban) => !banVideoUrl(ban));
+  if (plain) return plain;
+  return covering.some((ban) => names.includes(ban.username))
+    ? undefined
+    : covering[0];
 }
 
 export interface CreateStreamBanInput {

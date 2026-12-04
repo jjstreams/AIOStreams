@@ -378,6 +378,22 @@ describe('a video ban', () => {
   });
 });
 
+describe('a video ban on the configuration uuid alone', () => {
+  it('blocks it like any other ban, since its streams would still play', async () => {
+    const account = await newAccount();
+    const token = await signedIn(account);
+    const active = await createStreamBan({
+      scope: 'user',
+      username: account.uuid,
+      reason: 'jjstreams-sharing-2h',
+    });
+    expect((await call('/jellyfin/Users/Me', { token })).status).toBe(401);
+    expect((await passwordSignIn(account)).status).toBe(401);
+    await liftStreamBan(active.id);
+    expect((await call('/jellyfin/Users/Me', { token })).status).toBe(200);
+  });
+});
+
 describe('a ban set on another replica', () => {
   it('applies here within seconds, without a stream flush', async () => {
     const account = await newAccount();

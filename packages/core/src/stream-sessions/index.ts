@@ -20,6 +20,7 @@ export {
   liftStreamBan,
   listStreamBans,
   refreshStreamBans,
+  streamBanVideo,
   type CreateStreamBanInput,
   type StreamBan,
   type StreamBanScope,

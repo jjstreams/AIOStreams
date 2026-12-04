@@ -21,6 +21,7 @@ import {
   downloadManager,
   NzbTooLargeError,
   BuiltinProxy,
+  streamBanVideo,
   streamRegistry,
   proxyTargetKey,
   PLAYBACK_PATH_PREFIX,
@@ -369,6 +370,28 @@ router.all(
       auth = decodedAuth;
       data = decodedData;
       const filename = req.params.filename as string | undefined;
+
+      // Ahead of the NZB fetch and of HEAD probes, which never reach admission.
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        const banVideo = await streamBanVideo(auth.username);
+        if (banVideo) {
+          logger.warn(
+            {
+              event: 'playback_proxy_refused',
+              request_id: requestId,
+              instance_id: streamRegistry.instanceId,
+              username: auth.username,
+              transport: 'proxy',
+              reason: 'banned',
+              status: 302,
+              ban_video: true,
+            },
+            'playback proxy refused'
+          );
+          res.redirect(302, banVideo);
+          return;
+        }
+      }
 
       if (
         data.type === 'nzb' &&

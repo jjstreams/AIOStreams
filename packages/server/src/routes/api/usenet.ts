@@ -46,17 +46,16 @@ router.get(
     } catch (err) {
       if (err instanceof DebridError) {
         logger.warn({ err }, 'usenet stream failed before any bytes were sent');
-        if (download) {
+        const banVideo = banVideoOf(err.body);
+        if (banVideo) {
+          res.redirect(302, banVideo);
+        } else if (download) {
           res.status(err.statusCode || 502).json({
             success: false,
             detail: err.message,
           });
         } else {
-          res.redirect(
-            302,
-            banVideoOf(err.body) ??
-              `/static/${mapDebridErrorToStaticFile(err.code)}`
-          );
+          res.redirect(302, `/static/${mapDebridErrorToStaticFile(err.code)}`);
         }
         return;
       }

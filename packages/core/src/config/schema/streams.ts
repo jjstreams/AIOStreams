@@ -167,7 +167,7 @@ export const streamsSchema = {
       default: null as string | null,
       label: 'Ban video URL',
       description:
-        'Where a user under a video ban is sent each time a stream is refused, instead of the usual error video. `{level}` is replaced by what follows the prefix below in the ban reason, so `https://example.com/ban/{level}.mp4` with the prefix `sharing-` and a ban reason `sharing-2h` sends `https://example.com/ban/2h.mp4`. A video ban leaves the configuration signed in to Jellyfin, so a TV gets the video on play. Leave this or the prefix empty to use no video bans.',
+        'Where a user under a video ban is sent each time a stream is refused, instead of the usual error video. `{level}` is replaced by what follows the prefix below in the ban reason, so `https://example.com/ban/{level}.mp4` with the prefix `sharing-` and a ban reason `sharing-2h` sends `https://example.com/ban/2h.mp4`. A video ban on a username a configuration streams as leaves that configuration signed in to Jellyfin, so a TV gets the video on play; one on its uuid alone blocks it like any other ban. Leave this or the prefix empty to use no video bans.',
       env: 'BAN_VIDEO_URL',
       requiresRestart: false,
       secret: false,

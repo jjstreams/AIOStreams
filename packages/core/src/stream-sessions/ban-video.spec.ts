@@ -39,6 +39,7 @@ import {
   findConfigBan,
   findStreamBan,
   refreshStreamBans,
+  streamBanVideo,
 } from './bans.js';
 import { checkAdmission } from './limits.js';
 
@@ -158,7 +159,36 @@ describe('admission under a video ban', () => {
   });
 });
 
+describe('streamBanVideo', () => {
+  it('names the video for a video-banned user only', async () => {
+    await load(
+      ban({ username: 'viewer', reason: 'jjstreams-sharing-12h' }),
+      ban({
+        username: 'blocked',
+        reason: 'subscription blocked in the JJstreams panel',
+      })
+    );
+    expect(await streamBanVideo('viewer')).toBe(
+      'https://example.test/ban/12h.mp4'
+    );
+    expect(await streamBanVideo('blocked')).toBeUndefined();
+    expect(await streamBanVideo('someone')).toBeUndefined();
+    expect(await streamBanVideo('')).toBeUndefined();
+  });
+
+  it('is off while video bans are not configured', async () => {
+    await load(ban({ username: 'viewer', reason: 'jjstreams-sharing-12h' }));
+    state.banVideo = { url: null, reasonPrefix: 'jjstreams-sharing-' };
+    expect(await streamBanVideo('viewer')).toBeUndefined();
+  });
+});
+
 describe('findConfigBan', () => {
+  it('blocks the configuration under a video ban on its uuid alone', async () => {
+    await load(ban({ username: 'cfg-uuid', reason: 'jjstreams-sharing-7d' }));
+    expect(findConfigBan('cfg-uuid', userData, NOW)).toBeDefined();
+  });
+
   it('leaves the configuration alone under a video ban', async () => {
     await load(
       ban({ username: 'viewer', reason: 'jjstreams-sharing-7d' }),
