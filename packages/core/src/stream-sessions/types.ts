@@ -21,6 +21,8 @@ export interface AdmissionVerdict {
   reason?: AdmissionRefusal;
   /** Human-readable detail for the log line / error body. */
   message?: string;
+  /** Where a refused player is sent instead of the error video. */
+  videoUrl?: string;
 }
 
 /** What a caller must supply to open (or join) a session. */

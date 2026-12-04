@@ -3,7 +3,7 @@ import {
   GLOBAL_LIMIT_KEY,
   PER_USER_LIMIT_KEY,
 } from '../config/schema/streams.js';
-import { findStreamBan } from './bans.js';
+import { banVideoUrl, findStreamBan } from './bans.js';
 import { globalBandwidthLimit, userBandwidthLimit } from './bandwidth.js';
 import type { AdmissionVerdict } from './types.js';
 
@@ -65,6 +65,7 @@ export function checkAdmission(input: AdmissionInput): AdmissionVerdict {
           ok: false,
           reason: 'banned',
           message: `streaming is blocked for this user${until}`,
+          videoUrl: banVideoUrl(ban),
         }
       : {
           ok: false,

@@ -784,6 +784,7 @@ export async function openUsenetStream(
         username: decoded.owner,
         hash: decoded.hash,
         reason: admitted.verdict.reason,
+        ban_video: Boolean(admitted.verdict.videoUrl),
       },
       'usenet stream refused'
     );
@@ -803,7 +804,9 @@ export async function openUsenetStream(
           ? 'TOO_MANY_ACTIVE_CONNECTIONS'
           : 'TOO_MANY_REQUESTS',
       headers: {},
-      body: null,
+      body: admitted.verdict.videoUrl
+        ? { banVideoUrl: admitted.verdict.videoUrl }
+        : null,
       type: 'api_error',
     });
   }

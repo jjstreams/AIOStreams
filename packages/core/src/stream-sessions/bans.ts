@@ -6,6 +6,7 @@ import {
 } from '../db/repositories/stream-sessions.js';
 import type { UserData } from '../db/schemas.js';
 import { createLogger } from '../logging/logger.js';
+import { appConfig } from '../utils/index.js';
 import { BUILTIN_SERVICE } from '../utils/constants.js';
 import { parseCredential } from '../utils/auth.js';
 
@@ -51,9 +52,29 @@ function isLive(ban: StreamBan, now: number): boolean {
   return ban.expiresAt === undefined || ban.expiresAt > now;
 }
 
+const BAN_VIDEO_LEVEL = /^[a-z0-9]{1,16}$/;
+
+/**
+ * The video a user ban sends its streams to, when its reason is the configured
+ * prefix plus a level. Undefined for every other ban, or while either setting
+ * is empty.
+ */
+export function banVideoUrl(
+  ban: Pick<StreamBan, 'scope' | 'reason'>
+): string | undefined {
+  const { url, reasonPrefix } = appConfig.streams.banVideo;
+  if (!url || !reasonPrefix || ban.scope !== 'user') return undefined;
+  if (!ban.reason?.startsWith(reasonPrefix)) return undefined;
+  const level = ban.reason.slice(reasonPrefix.length);
+  return BAN_VIDEO_LEVEL.test(level)
+    ? url.replaceAll('{level}', level)
+    : undefined;
+}
+
 /**
  * The ban covering this user (and optionally this target), or undefined. A
- * `user` ban outranks a `target` ban since it blocks strictly more.
+ * `user` ban outranks a `target` ban since it blocks strictly more, and a
+ * plain user ban outranks a video ban.
  */
 export function findStreamBan(
   username: string,
@@ -61,13 +82,16 @@ export function findStreamBan(
   now = Date.now()
 ): StreamBan | undefined {
   if (!username) return undefined;
+  let video: StreamBan | undefined;
   let target: StreamBan | undefined;
   for (const ban of cache) {
     if (ban.username !== username || !isLive(ban, now)) continue;
-    if (ban.scope === 'user') return ban;
-    if (targetKey && ban.targetKey === targetKey) target = ban;
+    if (ban.scope === 'user') {
+      if (!banVideoUrl(ban)) return ban;
+      video ??= ban;
+    } else if (targetKey && ban.targetKey === targetKey) target = ban;
   }
-  return target;
+  return video ?? target;
 }
 
 type ConfigIdentity = Pick<UserData, 'proxy' | 'services' | 'presets'>;
@@ -105,7 +129,7 @@ export function configStreamUsernames(userData: ConfigIdentity): string[] {
 /**
  * A ban that covers the whole configuration: a `user` ban on one of the
  * usernames it streams as, or on its uuid. A `target` ban blocks one stream
- * and never the configuration.
+ * and never the configuration, and a video ban only refuses its streams.
  */
 export function findConfigBan(
   uuid: string,
@@ -118,6 +142,7 @@ export function findConfigBan(
     (ban) =>
       ban.scope === 'user' &&
       isLive(ban, now) &&
+      !banVideoUrl(ban) &&
       (ban.username.toLowerCase() === lowered || names.includes(ban.username))
   );
 }

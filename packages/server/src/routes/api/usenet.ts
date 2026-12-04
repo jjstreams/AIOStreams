@@ -4,7 +4,10 @@ import {
   openNativeUsenetStream,
   DebridError,
 } from '@aiostreams/core';
-import { mapDebridErrorToStaticFile } from '../../utils/static-errors.js';
+import {
+  banVideoOf,
+  mapDebridErrorToStaticFile,
+} from '../../utils/static-errors.js';
 import { serveRangeStream } from '../../utils/range-stream.js';
 import { corsMiddleware } from '../../middlewares/cors.js';
 
@@ -49,7 +52,11 @@ router.get(
             detail: err.message,
           });
         } else {
-          res.redirect(302, `/static/${mapDebridErrorToStaticFile(err.code)}`);
+          res.redirect(
+            302,
+            banVideoOf(err.body) ??
+              `/static/${mapDebridErrorToStaticFile(err.code)}`
+          );
         }
         return;
       }

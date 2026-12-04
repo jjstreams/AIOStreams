@@ -35,7 +35,7 @@ import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import { requireAdmin } from '../../middlewares/auth.js';
 import { corsMiddleware } from '../../middlewares/cors.js';
-import { StaticFiles } from '../../utils/static-errors.js';
+import { proxyRefusalRedirect } from '../../utils/static-errors.js';
 
 const logger = createLogger('server');
 const router: Router = Router();
@@ -424,12 +424,13 @@ router.all(
               transport: 'proxy',
               reason: session.verdict.reason,
               status: 302,
+              ban_video: Boolean(session.verdict.videoUrl),
             },
             'playback proxy refused'
           );
           res
             .status(302)
-            .redirect(`/static/${StaticFiles.CONTENT_PROXY_LIMIT_REACHED}`);
+            .redirect(proxyRefusalRedirect(session.verdict.videoUrl));
           return;
         }
         // A full-buffered player never notices a clean FIN.

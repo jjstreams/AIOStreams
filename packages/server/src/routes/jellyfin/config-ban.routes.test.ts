@@ -18,6 +18,8 @@ const dbFile = vi.hoisted(() => {
   env.DISABLE_RATE_LIMITS = 'true';
   env.JELLYFIN_PIN_SIGN_IN = 'true';
   env.JELLYFIN_PIN_MIN_LENGTH = '4';
+  env.BAN_VIDEO_URL = 'https://example.test/ban/{level}.mp4';
+  env.BAN_VIDEO_REASON_PREFIX = 'jjstreams-sharing-';
   return file;
 });
 
@@ -334,6 +336,45 @@ describe('bans that do not cover the configuration', () => {
     expect((await passwordSignIn(account)).status).toBe(200);
     await liftStreamBan(target.id);
     await liftStreamBan(elsewhere.id);
+  });
+});
+
+describe('a video ban', () => {
+  it('keeps the configuration signed in, while another user ban still blocks it', async () => {
+    const account = await newAccount();
+    const token = await signedIn(account);
+    const video = await createStreamBan({
+      scope: 'user',
+      username: account.streamUser,
+      reason: 'jjstreams-sharing-2h',
+      durationMs: 60_000,
+    });
+    const byUuid = await createStreamBan({
+      scope: 'user',
+      username: account.uuid,
+      reason: 'jjstreams-sharing-2h',
+      durationMs: 60_000,
+    });
+    expect((await call('/jellyfin/Users/Me', { token })).status).toBe(200);
+    expect(await userForToken(token)).not.toBeNull();
+    expect((await passwordSignIn(account)).status).toBe(200);
+    expect(
+      (
+        await call(`/jellyfin/p/${account.address}/Users/AuthenticateByName`, {
+          body: { Username: '', Pw: OWNER_PIN },
+        })
+      ).status
+    ).toBe(200);
+
+    const plain = await createStreamBan({
+      scope: 'user',
+      username: account.streamUser,
+      reason: 'subscription blocked in the JJstreams panel',
+    });
+    expect((await call('/jellyfin/Users/Me', { token })).status).toBe(401);
+    await liftStreamBan(plain.id);
+    await liftStreamBan(video.id);
+    await liftStreamBan(byUuid.id);
   });
 });
 
