@@ -88,6 +88,30 @@ const connectionLimitMap = z.union([
   }),
 ]);
 
+/** An http(s) URL holding `{level}`, or null when the env value is empty. */
+const banVideoUrl = z.union([
+  z.null(),
+  z.string().transform((value, ctx) => {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    let protocol = '';
+    try {
+      protocol = new URL(trimmed).protocol;
+    } catch {}
+    if (
+      (protocol !== 'http:' && protocol !== 'https:') ||
+      !trimmed.includes('{level}')
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Ban video URL must be an http(s) URL containing {level}, got "${value}".`,
+      });
+      return z.NEVER;
+    }
+    return trimmed;
+  }),
+]);
+
 /**
  * Unified stream tracking (built-in proxy + native usenet engine): how long a
  * watch survives silence, how long history is kept, and the bandwidth
@@ -136,6 +160,30 @@ export const streamsSchema = {
     requiresRestart: false,
     secret: false,
     ui: { kind: 'map' as const, mapWidth: 'wide-key' as const },
+  },
+  banVideo: {
+    url: {
+      schema: banVideoUrl,
+      default: null as string | null,
+      label: 'Ban video URL',
+      description:
+        'Where a user under a video ban is sent each time a stream is refused, instead of the usual error video. `{level}` is replaced by what follows the prefix below in the ban reason, so `https://example.com/ban/{level}.mp4` with the prefix `sharing-` and a ban reason `sharing-2h` sends `https://example.com/ban/2h.mp4`. A configuration stays signed in to Jellyfin under video bans, so a TV gets the video on play, only when every username it streams as is under one and the built-in proxy carries all its addons and services; otherwise, or for a video ban on its uuid alone, it is blocked like any other ban. Prefix and ban reason are compared exactly as written, spaces included. Leave this or the prefix empty to use no video bans.',
+      env: 'BAN_VIDEO_URL',
+      requiresRestart: false,
+      secret: false,
+    },
+    reasonPrefix: {
+      // Kept as written: a trailing separator such as a space is part of it,
+      // since the ban reason it is matched against is not trimmed either.
+      schema: z.string().transform((value) => (value.trim() ? value : '')),
+      default: '',
+      label: 'Ban video reason prefix',
+      description:
+        'A user ban whose reason starts with this, followed by 1 to 16 lowercase letters or digits, is a video ban; those characters fill `{level}` in the ban video URL. Any other ban refuses streams and Jellyfin sign-ins as before.',
+      env: 'BAN_VIDEO_REASON_PREFIX',
+      requiresRestart: false,
+      secret: false,
+    },
   },
   bandwidth: {
     periodMode: {

@@ -21,6 +21,7 @@ import {
   downloadManager,
   NzbTooLargeError,
   BuiltinProxy,
+  streamBanVideo,
   streamRegistry,
   proxyTargetKey,
   PLAYBACK_PATH_PREFIX,
@@ -35,7 +36,7 @@ import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import { requireAdmin } from '../../middlewares/auth.js';
 import { corsMiddleware } from '../../middlewares/cors.js';
-import { StaticFiles } from '../../utils/static-errors.js';
+import { proxyRefusalRedirect } from '../../utils/static-errors.js';
 
 const logger = createLogger('server');
 const router: Router = Router();
@@ -370,6 +371,37 @@ router.all(
       data = decodedData;
       const filename = req.params.filename as string | undefined;
 
+      // Ahead of the NZB fetch and of HEAD probes, which never reach admission.
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        const banVideo = await streamBanVideo(auth.username);
+        if (banVideo) {
+          // An NZB fetch comes from a downloader, which cannot play the video.
+          const nzb = data.type === 'nzb';
+          logger.warn(
+            {
+              event: 'playback_proxy_refused',
+              request_id: requestId,
+              instance_id: streamRegistry.instanceId,
+              username: auth.username,
+              transport: 'proxy',
+              reason: 'banned',
+              status: nzb ? 403 : 302,
+              ban_video: true,
+            },
+            'playback proxy refused'
+          );
+          if (nzb) {
+            throw new APIError(
+              constants.ErrorCode.FORBIDDEN,
+              undefined,
+              'streaming is blocked for this user'
+            );
+          }
+          res.redirect(302, banVideo);
+          return;
+        }
+      }
+
       if (
         data.type === 'nzb' &&
         (req.method === 'GET' || req.method === 'HEAD')
@@ -424,12 +456,13 @@ router.all(
               transport: 'proxy',
               reason: session.verdict.reason,
               status: 302,
+              ban_video: Boolean(session.verdict.videoUrl),
             },
             'playback proxy refused'
           );
           res
             .status(302)
-            .redirect(`/static/${StaticFiles.CONTENT_PROXY_LIMIT_REACHED}`);
+            .redirect(proxyRefusalRedirect(session.verdict.videoUrl));
           return;
         }
         // A full-buffered player never notices a clean FIN.

@@ -4,7 +4,10 @@ import {
   openNativeUsenetStream,
   DebridError,
 } from '@aiostreams/core';
-import { mapDebridErrorToStaticFile } from '../../utils/static-errors.js';
+import {
+  banVideoOf,
+  mapDebridErrorToStaticFile,
+} from '../../utils/static-errors.js';
 import { serveRangeStream } from '../../utils/range-stream.js';
 import { corsMiddleware } from '../../middlewares/cors.js';
 
@@ -43,7 +46,10 @@ router.get(
     } catch (err) {
       if (err instanceof DebridError) {
         logger.warn({ err }, 'usenet stream failed before any bytes were sent');
-        if (download) {
+        const banVideo = banVideoOf(err.body);
+        if (banVideo) {
+          res.redirect(302, banVideo);
+        } else if (download) {
           res.status(err.statusCode || 502).json({
             success: false,
             detail: err.message,

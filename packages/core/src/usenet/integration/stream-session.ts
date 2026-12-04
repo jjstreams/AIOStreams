@@ -46,6 +46,7 @@ import { appConfig, constants } from '../../utils/index.js';
 import {
   streamRegistry,
   usenetTargetKey,
+  streamBanVideo,
 } from '../../stream-sessions/index.js';
 import { usenetEngineRegistry, getUsenetEngineConfig } from './engine.js';
 import { fetchNzb, parseNzbCached, canonicaliseNzbHash } from './library.js';
@@ -734,6 +735,26 @@ export async function openUsenetStream(
   opts: OpenUsenetStreamOptions = {}
 ): Promise<OpenedUsenetStream> {
   opts.signal?.throwIfAborted();
+  const banVideo = await streamBanVideo(decoded.owner ?? '');
+  if (banVideo) {
+    logger.info(
+      {
+        username: decoded.owner,
+        hash: decoded.hash,
+        reason: 'banned',
+        ban_video: true,
+      },
+      'usenet stream refused'
+    );
+    throw new DebridError('streaming is blocked for this user', {
+      statusCode: 403,
+      statusText: 'Forbidden',
+      code: 'FORBIDDEN',
+      headers: {},
+      body: { banVideoUrl: banVideo },
+      type: 'api_error',
+    });
+  }
   const { providers, options } = getUsenetEngineConfig();
   if (providers.length === 0) {
     throw new DebridError('no usenet providers are configured', {
@@ -784,6 +805,7 @@ export async function openUsenetStream(
         username: decoded.owner,
         hash: decoded.hash,
         reason: admitted.verdict.reason,
+        ban_video: Boolean(admitted.verdict.videoUrl),
       },
       'usenet stream refused'
     );
@@ -803,7 +825,9 @@ export async function openUsenetStream(
           ? 'TOO_MANY_ACTIVE_CONNECTIONS'
           : 'TOO_MANY_REQUESTS',
       headers: {},
-      body: null,
+      body: admitted.verdict.videoUrl
+        ? { banVideoUrl: admitted.verdict.videoUrl }
+        : null,
       type: 'api_error',
     });
   }

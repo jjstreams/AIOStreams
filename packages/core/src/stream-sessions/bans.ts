@@ -6,7 +6,8 @@ import {
 } from '../db/repositories/stream-sessions.js';
 import type { UserData } from '../db/schemas.js';
 import { createLogger } from '../logging/logger.js';
-import { BUILTIN_SERVICE } from '../utils/constants.js';
+import { appConfig } from '../utils/index.js';
+import { AIOSTREAMS_SERVICE, BUILTIN_SERVICE } from '../utils/constants.js';
 import { parseCredential } from '../utils/auth.js';
 
 const logger = createLogger('streams');
@@ -20,12 +21,47 @@ let cache: StreamBan[] = [];
 /** When the list was last read from the DB, successfully or not. */
 let refreshedAt = 0;
 let refreshing: Promise<void> | null = null;
+/**
+ * Counts this replica's own ban writes, bumped as each starts and again once
+ * it has landed, so a read that overlapped one in any way is not allowed to
+ * overwrite the ban it added or lifted.
+ */
+let localWrites = 0;
+
+/**
+ * How long a read of the ban list may take before it counts as failed. Kept
+ * below the ten-second staleness window, so a hung query is given up on before
+ * the next check would wait on it again.
+ */
+const BAN_READ_TIMEOUT_MS = 5_000;
+
+/** The ban list from the DB, or a rejection once the read takes too long. */
+function listBansWithin(ms: number): Promise<StreamBan[]> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    StreamSessionRepository.listBans(),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`ban list read timed out after ${ms}ms`)),
+        ms
+      );
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 /** Replace the cached ban list from the DB. */
 export async function refreshStreamBans(): Promise<void> {
   refreshedAt = Date.now();
+  const writesBefore = localWrites;
   try {
-    cache = await StreamSessionRepository.listBans();
+    const bans = await listBansWithin(BAN_READ_TIMEOUT_MS);
+    if (localWrites !== writesBefore) {
+      // The read may predate that write; keep the cache and reread next time.
+      refreshedAt = 0;
+      return;
+    }
+    cache = bans;
   } catch (err) {
     logger.warn(
       { err },
@@ -51,9 +87,62 @@ function isLive(ban: StreamBan, now: number): boolean {
   return ban.expiresAt === undefined || ban.expiresAt > now;
 }
 
+const BAN_VIDEO_LEVEL = /^[a-z0-9]{1,16}$/;
+
+/**
+ * The video a user ban sends its streams to, when its reason is the configured
+ * prefix plus a level. Undefined for every other ban, or while either setting
+ * is empty.
+ */
+export function banVideoUrl(
+  ban: Pick<StreamBan, 'scope' | 'reason'>
+): string | undefined {
+  const { url, reasonPrefix } = appConfig.streams.banVideo;
+  if (!url || !reasonPrefix || ban.scope !== 'user') return undefined;
+  if (!ban.reason?.startsWith(reasonPrefix)) return undefined;
+  const level = ban.reason.slice(reasonPrefix.length);
+  return BAN_VIDEO_LEVEL.test(level)
+    ? url.replaceAll('{level}', level)
+    : undefined;
+}
+
+/** How stale the ban list may be when a video-banned user asks for a stream. */
+const BAN_VIDEO_MAX_AGE_MS = 10_000;
+/**
+ * How long a stream request waits for that reread before deciding on the
+ * cached list. Every user's playback passes this check, so a slow ban query
+ * must not hold up their starts and seeks; the read still finishes in the
+ * background for the next request.
+ */
+const BAN_VIDEO_REFRESH_WAIT_MS = 500;
+
+/**
+ * The video for this user's refused streams, or undefined. Checked before any
+ * stream is opened, and rereads a ban list older than ten seconds so a new ban
+ * reaches an idle replica as fast as a Jellyfin check does, waiting at most
+ * half a second for it.
+ */
+export async function streamBanVideo(
+  username: string
+): Promise<string | undefined> {
+  const { url, reasonPrefix } = appConfig.streams.banVideo;
+  if (!username || !url || !reasonPrefix) return undefined;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    freshStreamBans(BAN_VIDEO_MAX_AGE_MS),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, BAN_VIDEO_REFRESH_WAIT_MS);
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+  const ban = findStreamBan(username);
+  return ban ? banVideoUrl(ban) : undefined;
+}
+
 /**
  * The ban covering this user (and optionally this target), or undefined. A
- * `user` ban outranks a `target` ban since it blocks strictly more.
+ * `user` ban outranks a `target` ban since it blocks strictly more, and a
+ * plain user ban outranks a video ban.
  */
 export function findStreamBan(
   username: string,
@@ -61,13 +150,16 @@ export function findStreamBan(
   now = Date.now()
 ): StreamBan | undefined {
   if (!username) return undefined;
+  let video: StreamBan | undefined;
   let target: StreamBan | undefined;
   for (const ban of cache) {
     if (ban.username !== username || !isLive(ban, now)) continue;
-    if (ban.scope === 'user') return ban;
-    if (targetKey && ban.targetKey === targetKey) target = ban;
+    if (ban.scope === 'user') {
+      if (!banVideoUrl(ban)) return ban;
+      video ??= ban;
+    } else if (targetKey && ban.targetKey === targetKey) target = ban;
   }
-  return target;
+  return video ?? target;
 }
 
 type ConfigIdentity = Pick<UserData, 'proxy' | 'services' | 'presets'>;
@@ -103,9 +195,43 @@ export function configStreamUsernames(userData: ConfigIdentity): string[] {
 }
 
 /**
+ * Whether the built-in proxy carries every stream this configuration plays,
+ * apart from native usenet streams, which the usenet engine checks under their
+ * own owner. Only those two paths send a refused stream to the ban video; a
+ * stream from an addon or service outside the proxied set goes straight to
+ * the player.
+ */
+function proxiesEveryStream(userData: ConfigIdentity): boolean {
+  const proxy = userData.proxy;
+  if (!proxy?.enabled || proxy.id !== BUILTIN_SERVICE) return false;
+  // An empty list proxies everything; a filled one must name every enabled
+  // addon, and every enabled service plus `none` for streams without one.
+  const addons = proxy.proxiedAddons ?? [];
+  const services = proxy.proxiedServices ?? [];
+  const everyAddon =
+    addons.length === 0 ||
+    (userData.presets ?? [])
+      .filter((preset) => preset.enabled)
+      .every((preset) => addons.includes(preset.instanceId));
+  const everyService =
+    services.length === 0 ||
+    (services.includes('none') &&
+      (userData.services ?? [])
+        .filter(
+          (service) =>
+            service.enabled !== false && service.id !== AIOSTREAMS_SERVICE
+        )
+        .every((service) => services.includes(service.id)));
+  return everyAddon && everyService;
+}
+
+/**
  * A ban that covers the whole configuration: a `user` ban on one of the
  * usernames it streams as, or on its uuid. A `target` ban blocks one stream
- * and never the configuration.
+ * and never the configuration. Video bans leave it signed in only when every
+ * username it streams as is under one and the built-in proxy carries all its
+ * streams, so each stream it plays reaches the video. Otherwise a video ban
+ * blocks it like any other, so none of its streams play.
  */
 export function findConfigBan(
   uuid: string,
@@ -114,12 +240,21 @@ export function findConfigBan(
 ): StreamBan | undefined {
   const lowered = uuid.toLowerCase();
   const names = configStreamUsernames(userData);
-  return cache.find(
+  const covering = cache.filter(
     (ban) =>
       ban.scope === 'user' &&
       isLive(ban, now) &&
       (ban.username.toLowerCase() === lowered || names.includes(ban.username))
   );
+  const plain = covering.find((ban) => !banVideoUrl(ban));
+  if (plain) return plain;
+  if (covering.length === 0) return undefined;
+  const everyNameVideoBanned =
+    names.length > 0 &&
+    names.every((name) => covering.some((ban) => ban.username === name));
+  return everyNameVideoBanned && proxiesEveryStream(userData)
+    ? undefined
+    : covering[0];
 }
 
 export interface CreateStreamBanInput {
@@ -153,7 +288,12 @@ export async function createStreamBan(
     createdBy: input.createdBy,
     expiresAt: input.durationMs ? now + input.durationMs : undefined,
   };
-  await StreamSessionRepository.addBan(ban);
+  localWrites++;
+  try {
+    await StreamSessionRepository.addBan(ban);
+  } finally {
+    localWrites++;
+  }
   cache = [ban, ...cache];
   logger.info(
     {
@@ -168,7 +308,13 @@ export async function createStreamBan(
 }
 
 export async function liftStreamBan(id: string): Promise<boolean> {
-  const removed = await StreamSessionRepository.removeBan(id);
+  localWrites++;
+  let removed: boolean;
+  try {
+    removed = await StreamSessionRepository.removeBan(id);
+  } finally {
+    localWrites++;
+  }
   if (removed) {
     cache = cache.filter((b) => b.id !== id);
     logger.info({ id }, 'stream ban lifted');
