@@ -375,6 +375,8 @@ router.all(
       if (req.method === 'GET' || req.method === 'HEAD') {
         const banVideo = await streamBanVideo(auth.username);
         if (banVideo) {
+          // An NZB fetch comes from a downloader, which cannot play the video.
+          const nzb = data.type === 'nzb';
           logger.warn(
             {
               event: 'playback_proxy_refused',
@@ -383,11 +385,18 @@ router.all(
               username: auth.username,
               transport: 'proxy',
               reason: 'banned',
-              status: 302,
+              status: nzb ? 403 : 302,
               ban_video: true,
             },
             'playback proxy refused'
           );
+          if (nzb) {
+            throw new APIError(
+              constants.ErrorCode.FORBIDDEN,
+              undefined,
+              'streaming is blocked for this user'
+            );
+          }
           res.redirect(302, banVideo);
           return;
         }

@@ -104,18 +104,25 @@ function videoBan(username: string) {
 }
 
 describe('the built-in proxy under a video ban', () => {
-  it('sends GET, HEAD and an NZB fetch to the video', async () => {
+  it('sends GET and HEAD to the video', async () => {
     await videoBan('banned');
     const hits = upstreamHits;
-    for (const [path, method] of [
-      [proxyPath('banned'), 'GET'],
-      [proxyPath('banned'), 'HEAD'],
-      [proxyPath('banned', 'nzb'), 'GET'],
-      [proxyPath('banned', 'nzb'), 'HEAD'],
-    ] as const) {
-      expect(await request(path, method)).toEqual({
+    for (const method of ['GET', 'HEAD']) {
+      expect(await request(proxyPath('banned'), method)).toEqual({
         status: 302,
         location: VIDEO,
+      });
+    }
+    expect(upstreamHits).toBe(hits);
+  });
+
+  it('refuses an NZB fetch outright, since a downloader cannot play the video', async () => {
+    await videoBan('banned');
+    const hits = upstreamHits;
+    for (const method of ['GET', 'HEAD']) {
+      expect(await request(proxyPath('banned', 'nzb'), method)).toEqual({
+        status: 403,
+        location: null,
       });
     }
     expect(upstreamHits).toBe(hits);

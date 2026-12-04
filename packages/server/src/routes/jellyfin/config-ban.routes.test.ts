@@ -20,6 +20,11 @@ const dbFile = vi.hoisted(() => {
   env.JELLYFIN_PIN_MIN_LENGTH = '4';
   env.BAN_VIDEO_URL = 'https://example.test/ban/{level}.mp4';
   env.BAN_VIDEO_REASON_PREFIX = 'jjstreams-sharing-';
+  // The stream users newAccount hands out, so their proxy configs validate.
+  env.AIOSTREAMS_AUTH = Array.from(
+    { length: 50 },
+    (_, i) => `viewer${i + 1}:secret`
+  ).join(',');
   return file;
 });
 
@@ -73,7 +78,9 @@ interface Account {
 }
 
 /** A configuration whose built-in proxy streams as a user of its own. */
-async function newAccount(): Promise<Account> {
+async function newAccount(
+  proxy: Record<string, unknown> = {}
+): Promise<Account> {
   accounts += 1;
   const address = `o${String(accounts).padStart(9, '0')}`;
   const streamUser = `viewer${accounts}`;
@@ -82,7 +89,12 @@ async function newAccount(): Promise<Account> {
     presets: [],
     formatter: { id: 'gdrive' },
     sortCriteria: { global: [] },
-    proxy: { id: 'builtin', credentials: `${streamUser}:secret` },
+    proxy: {
+      enabled: true,
+      id: 'builtin',
+      credentials: `${streamUser}:secret`,
+      ...proxy,
+    },
     jellyfin: { primary: { name: 'Owner', lock: OWNER_PIN, address } },
   } as unknown as UserData;
   const { uuid } = await UserRepository.createUser(config, PASSWORD);
@@ -375,6 +387,22 @@ describe('a video ban', () => {
     await liftStreamBan(plain.id);
     await liftStreamBan(video.id);
     await liftStreamBan(byUuid.id);
+  });
+});
+
+describe('a video ban on a configuration the proxy only partly carries', () => {
+  it('blocks it like any other ban, since its other streams would still play', async () => {
+    const account = await newAccount({ proxiedServices: ['realdebrid'] });
+    const token = await signedIn(account);
+    const video = await createStreamBan({
+      scope: 'user',
+      username: account.streamUser,
+      reason: 'jjstreams-sharing-2h',
+    });
+    expect((await call('/jellyfin/Users/Me', { token })).status).toBe(401);
+    expect((await passwordSignIn(account)).status).toBe(401);
+    await liftStreamBan(video.id);
+    expect((await call('/jellyfin/Users/Me', { token })).status).toBe(200);
   });
 });
 

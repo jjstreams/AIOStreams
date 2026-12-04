@@ -167,13 +167,15 @@ export const streamsSchema = {
       default: null as string | null,
       label: 'Ban video URL',
       description:
-        'Where a user under a video ban is sent each time a stream is refused, instead of the usual error video. `{level}` is replaced by what follows the prefix below in the ban reason, so `https://example.com/ban/{level}.mp4` with the prefix `sharing-` and a ban reason `sharing-2h` sends `https://example.com/ban/2h.mp4`. A video ban on a username a configuration streams as leaves that configuration signed in to Jellyfin, so a TV gets the video on play; one on its uuid alone blocks it like any other ban. Leave this or the prefix empty to use no video bans.',
+        'Where a user under a video ban is sent each time a stream is refused, instead of the usual error video. `{level}` is replaced by what follows the prefix below in the ban reason, so `https://example.com/ban/{level}.mp4` with the prefix `sharing-` and a ban reason `sharing-2h` sends `https://example.com/ban/2h.mp4`. A configuration stays signed in to Jellyfin under video bans, so a TV gets the video on play, only when every username it streams as is under one and the built-in proxy carries all its addons and services; otherwise, or for a video ban on its uuid alone, it is blocked like any other ban. Prefix and ban reason are compared exactly as written, spaces included. Leave this or the prefix empty to use no video bans.',
       env: 'BAN_VIDEO_URL',
       requiresRestart: false,
       secret: false,
     },
     reasonPrefix: {
-      schema: z.string().transform((value) => value.trim()),
+      // Kept as written: a trailing separator such as a space is part of it,
+      // since the ban reason it is matched against is not trimmed either.
+      schema: z.string().transform((value) => (value.trim() ? value : '')),
       default: '',
       label: 'Ban video reason prefix',
       description:

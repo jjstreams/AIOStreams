@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
   bans: [] as Array<Record<string, unknown>>,
+  listBans: (): Promise<Array<Record<string, unknown>>> =>
+    Promise.resolve(state.bans),
   banVideo: {
     url: 'https://example.test/ban/{level}.mp4' as string | null,
     reasonPrefix: 'jjstreams-sharing-',
@@ -24,7 +26,11 @@ vi.mock('../logging/logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn() }),
 }));
 vi.mock('../db/repositories/stream-sessions.js', () => ({
-  StreamSessionRepository: { listBans: async () => state.bans },
+  StreamSessionRepository: {
+    listBans: () => state.listBans(),
+    addBan: async () => undefined,
+    removeBan: async () => true,
+  },
 }));
 vi.mock('../utils/constants.js', () => ({ BUILTIN_SERVICE: 'builtin' }));
 vi.mock('../utils/auth.js', () => ({
@@ -36,17 +42,21 @@ vi.mock('./bandwidth.js', () => ({
 }));
 import {
   banVideoUrl,
+  createStreamBan,
   findConfigBan,
   findStreamBan,
+  freshStreamBans,
+  liftStreamBan,
   refreshStreamBans,
   streamBanVideo,
 } from './bans.js';
 import { checkAdmission } from './limits.js';
 
 const NOW = 1_000_000;
+type ConfigIdentity = Parameters<typeof findConfigBan>[1];
 const userData = {
-  proxy: { id: 'builtin', credentials: 'viewer:secret' },
-} as unknown as Parameters<typeof findConfigBan>[1];
+  proxy: { enabled: true, id: 'builtin', credentials: 'viewer:secret' },
+} as unknown as ConfigIdentity;
 
 function ban(fields: Record<string, unknown>) {
   return { id: String(Math.random()), createdAt: 0, scope: 'user', ...fields };
@@ -69,6 +79,7 @@ function admit(username = 'viewer') {
 }
 
 beforeEach(() => {
+  state.listBans = () => Promise.resolve(state.bans);
   state.banVideo = {
     url: 'https://example.test/ban/{level}.mp4',
     reasonPrefix: 'jjstreams-sharing-',
@@ -213,5 +224,89 @@ describe('findConfigBan', () => {
     state.banVideo = { url: null, reasonPrefix: 'jjstreams-sharing-' };
     await load(ban({ username: 'viewer', reason: 'jjstreams-sharing-7d' }));
     expect(findConfigBan('cfg-uuid', userData, NOW)).toBeDefined();
+  });
+});
+
+describe('findConfigBan with streams outside the video', () => {
+  const videoBanned = (username: string) =>
+    ban({ username, reason: 'jjstreams-sharing-7d' });
+
+  it('blocks it when the proxy carries only some addons or services', async () => {
+    await load(videoBanned('viewer'));
+    for (const proxy of [
+      { proxiedServices: ['realdebrid'] },
+      { proxiedAddons: ['torrentio'] },
+      { enabled: false },
+    ]) {
+      const partial = {
+        proxy: { ...userData.proxy, ...proxy },
+      } as unknown as ConfigIdentity;
+      expect(findConfigBan('cfg-uuid', partial, NOW)).toBeDefined();
+    }
+  });
+
+  it('blocks it while one of its usernames has no video ban', async () => {
+    const twoNames = {
+      ...userData,
+      services: [
+        { id: 'aiostreams', credentials: { aiostreamsAuth: 'nzbuser:secret' } },
+      ],
+    } as unknown as ConfigIdentity;
+    await load(videoBanned('viewer'));
+    expect(findConfigBan('cfg-uuid', twoNames, NOW)).toBeDefined();
+    await load(videoBanned('viewer'), videoBanned('nzbuser'));
+    expect(findConfigBan('cfg-uuid', twoNames, NOW)).toBeUndefined();
+  });
+});
+
+describe('the cached ban list', () => {
+  it('keeps a ban created while an older read was still running', async () => {
+    await load();
+    let resolveRead!: (bans: Array<Record<string, unknown>>) => void;
+    state.listBans = () => new Promise((resolve) => (resolveRead = resolve));
+    const read = refreshStreamBans();
+    await createStreamBan({
+      scope: 'user',
+      username: 'viewer',
+      reason: 'jjstreams-sharing-2h',
+    });
+    resolveRead([]);
+    await read;
+    expect(findStreamBan('viewer')).toBeDefined();
+    // The stale read is dropped, so the next check reads again.
+    state.listBans = () => Promise.resolve(state.bans);
+    state.bans = [];
+    await freshStreamBans(10_000);
+    expect(findStreamBan('viewer')).toBeUndefined();
+  });
+
+  it('keeps a lift made while an older read was still running', async () => {
+    await load();
+    const created = await createStreamBan({
+      scope: 'user',
+      username: 'viewer',
+    });
+    let resolveRead!: (bans: Array<Record<string, unknown>>) => void;
+    state.listBans = () => new Promise((resolve) => (resolveRead = resolve));
+    const read = refreshStreamBans();
+    await liftStreamBan(created.id);
+    resolveRead([created as unknown as Record<string, unknown>]);
+    await read;
+    expect(findStreamBan('viewer')).toBeUndefined();
+  });
+
+  it('decides on the cached list when a reread is slow', async () => {
+    await load(ban({ username: 'viewer', reason: 'jjstreams-sharing-2h' }));
+    vi.useFakeTimers({ now: Date.now() + 11_000 });
+    try {
+      let resolveRead!: (bans: Array<Record<string, unknown>>) => void;
+      state.listBans = () => new Promise((resolve) => (resolveRead = resolve));
+      const video = streamBanVideo('viewer');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await video).toBe('https://example.test/ban/2h.mp4');
+      resolveRead([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
