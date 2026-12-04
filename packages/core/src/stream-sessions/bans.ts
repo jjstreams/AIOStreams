@@ -7,7 +7,7 @@ import {
 import type { UserData } from '../db/schemas.js';
 import { createLogger } from '../logging/logger.js';
 import { appConfig } from '../utils/index.js';
-import { BUILTIN_SERVICE } from '../utils/constants.js';
+import { AIOSTREAMS_SERVICE, BUILTIN_SERVICE } from '../utils/constants.js';
 import { parseCredential } from '../utils/auth.js';
 
 const logger = createLogger('streams');
@@ -22,17 +22,40 @@ let cache: StreamBan[] = [];
 let refreshedAt = 0;
 let refreshing: Promise<void> | null = null;
 /**
- * Counts this replica's own ban writes, so a read that started before one is
- * not allowed to overwrite the ban it just added or lifted.
+ * Counts this replica's own ban writes, bumped as each starts and again once
+ * it has landed, so a read that overlapped one in any way is not allowed to
+ * overwrite the ban it added or lifted.
  */
 let localWrites = 0;
+
+/**
+ * How long a read of the ban list may take before it counts as failed. Kept
+ * below the ten-second staleness window, so a hung query is given up on before
+ * the next check would wait on it again.
+ */
+const BAN_READ_TIMEOUT_MS = 5_000;
+
+/** The ban list from the DB, or a rejection once the read takes too long. */
+function listBansWithin(ms: number): Promise<StreamBan[]> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    StreamSessionRepository.listBans(),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`ban list read timed out after ${ms}ms`)),
+        ms
+      );
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 /** Replace the cached ban list from the DB. */
 export async function refreshStreamBans(): Promise<void> {
   refreshedAt = Date.now();
   const writesBefore = localWrites;
   try {
-    const bans = await StreamSessionRepository.listBans();
+    const bans = await listBansWithin(BAN_READ_TIMEOUT_MS);
     if (localWrites !== writesBefore) {
       // The read may predate that write; keep the cache and reread next time.
       refreshedAt = 0;
@@ -180,12 +203,26 @@ export function configStreamUsernames(userData: ConfigIdentity): string[] {
  */
 function proxiesEveryStream(userData: ConfigIdentity): boolean {
   const proxy = userData.proxy;
-  return (
-    !!proxy?.enabled &&
-    proxy.id === BUILTIN_SERVICE &&
-    !proxy.proxiedAddons?.length &&
-    !proxy.proxiedServices?.length
-  );
+  if (!proxy?.enabled || proxy.id !== BUILTIN_SERVICE) return false;
+  // An empty list proxies everything; a filled one must name every enabled
+  // addon, and every enabled service plus `none` for streams without one.
+  const addons = proxy.proxiedAddons ?? [];
+  const services = proxy.proxiedServices ?? [];
+  const everyAddon =
+    addons.length === 0 ||
+    (userData.presets ?? [])
+      .filter((preset) => preset.enabled)
+      .every((preset) => addons.includes(preset.instanceId));
+  const everyService =
+    services.length === 0 ||
+    (services.includes('none') &&
+      (userData.services ?? [])
+        .filter(
+          (service) =>
+            service.enabled !== false && service.id !== AIOSTREAMS_SERVICE
+        )
+        .every((service) => services.includes(service.id)));
+  return everyAddon && everyService;
 }
 
 /**
@@ -252,7 +289,11 @@ export async function createStreamBan(
     expiresAt: input.durationMs ? now + input.durationMs : undefined,
   };
   localWrites++;
-  await StreamSessionRepository.addBan(ban);
+  try {
+    await StreamSessionRepository.addBan(ban);
+  } finally {
+    localWrites++;
+  }
   cache = [ban, ...cache];
   logger.info(
     {
@@ -268,7 +309,12 @@ export async function createStreamBan(
 
 export async function liftStreamBan(id: string): Promise<boolean> {
   localWrites++;
-  const removed = await StreamSessionRepository.removeBan(id);
+  let removed: boolean;
+  try {
+    removed = await StreamSessionRepository.removeBan(id);
+  } finally {
+    localWrites++;
+  }
   if (removed) {
     cache = cache.filter((b) => b.id !== id);
     logger.info({ id }, 'stream ban lifted');
