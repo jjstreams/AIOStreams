@@ -36,6 +36,7 @@ import { Transform } from 'stream';
 import { requireAdmin } from '../../middlewares/auth.js';
 import { corsMiddleware } from '../../middlewares/cors.js';
 import { StaticFiles } from '../../utils/static-errors.js';
+import { upstreamRetryDelay } from './upstream-retry.js';
 
 const logger = createLogger('server');
 const router: Router = Router();
@@ -448,6 +449,8 @@ router.all(
           ? withPlayPath(data.url, 'jellyfin')
           : data.url;
 
+      const initialUrl = currentUrl;
+      let retryCount = 0;
       let redirectCount = 0;
       let method = req.method as Dispatcher.HttpMethod;
       // Set once a redirect rewrites the method to GET: the client body was
@@ -507,6 +510,43 @@ router.all(
         );
         if (source && session?.ok && isOwnPlaybackUrl(currentUrl)) {
           session.handle.setSource(source);
+        }
+
+        const retryDelay = isBodyRequest
+          ? undefined
+          : upstreamRetryDelay({
+              status: upstreamResponse.statusCode,
+              method,
+              retryAfter: upstreamResponse.headers['retry-after'],
+              attempt: retryCount,
+              elapsedMs: Date.now() - upstreamStartTime,
+            });
+        if (retryDelay !== undefined) {
+          await upstreamResponse.body.dump().catch(() => {});
+          logger.info(
+            {
+              event: 'playback_upstream_retry',
+              session_id: session?.ok ? session.handle.sessionId : undefined,
+              request_id: requestId,
+              username: auth.username,
+              transport: 'proxy',
+              upstream_host: new URL(currentUrl).hostname,
+              upstream_status: upstreamResponse.statusCode,
+              attempt: retryCount + 1,
+              delay_ms: retryDelay,
+            },
+            'playback upstream retry'
+          );
+          await new Promise((resolve) => setTimeout(resolve, retryDelay));
+          if (res.destroyed || req.socket.destroyed) {
+            playbackOutcome = 'connection_closed';
+            return;
+          }
+          retryCount++;
+          redirectCount = 0;
+          currentUrl = initialUrl;
+          method = req.method as Dispatcher.HttpMethod;
+          continue;
         }
 
         const hop = getRedirectHop(
@@ -601,7 +641,7 @@ router.all(
         });
       }
 
-      if (session?.ok) {
+      if (session?.ok && upstreamResponse.statusCode < 300) {
         // Content-Range carries the whole file; Content-Length only this range.
         const declared = Number(upstreamResponse.headers['content-length']);
         const total =
