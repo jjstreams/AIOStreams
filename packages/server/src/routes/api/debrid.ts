@@ -21,16 +21,20 @@ import {
   type PlaybackTarget,
   maskSensitiveInfo,
   onPlay,
+  FeatureControl,
+  testQbittorrent,
   STREAM_SOURCE_HEADER,
   formatStreamSource,
   withUsenetStreamSource,
 } from '@aiostreams/core';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import {
   StaticFiles,
   mapDebridErrorToStaticFile,
 } from '../../utils/static-errors.js';
 import { corsMiddleware } from '../../middlewares/cors.js';
+import { loginRateLimiter } from '../../middlewares/ratelimit.js';
+import { createResponse } from '../../utils/responses.js';
 const router: Router = Router();
 const logger = createLogger('server');
 
@@ -206,13 +210,11 @@ router.get(
             )
           ),
         },
-        ...fallbacks.map(
-          (f): FailoverAttempt => ({
-            label: describeChainItem(f),
-            rank: f.rank,
-            resolve: attributed(f, resolveTarget(f)),
-          })
-        ),
+        ...fallbacks.map((f): FailoverAttempt => ({
+          label: describeChainItem(f),
+          rank: f.rank,
+          resolve: attributed(f, resolveTarget(f)),
+        })),
       ];
 
       const runCfg = {
@@ -348,6 +350,35 @@ router.get(
           )
         );
       }
+    }
+  }
+);
+
+const QbittorrentTestSchema = z.object({
+  url: z.url(),
+  username: z.string().min(1),
+  password: z.string(),
+});
+
+router.post(
+  '/qbittorrent/test',
+  loginRateLimiter,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const disabled = FeatureControl.disabledServices.get(
+        constants.QBITTORRENT_SERVICE
+      );
+      if (disabled) {
+        throw new APIError(constants.ErrorCode.BAD_REQUEST, 403, disabled);
+      }
+      const input = QbittorrentTestSchema.parse(req.body);
+      res
+        .status(200)
+        .json(
+          createResponse({ success: true, data: await testQbittorrent(input) })
+        );
+    } catch (error) {
+      next(error);
     }
   }
 );

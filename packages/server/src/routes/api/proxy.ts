@@ -116,8 +116,12 @@ function isOwnPlaybackUrl(url: string): boolean {
 
 function copyHeaders(headers: Record<string, string | string[] | undefined>) {
   const exclude = new Set([
-    // Host header
+    // Host headers
     'host',
+    'x-forwarded-host',
+    'x-forwarded-port',
+    'x-forwarded-proto',
+    'forwarded',
     // IP headers
     'x-client-ip',
     'x-forwarded-for',
@@ -131,7 +135,9 @@ function copyHeaders(headers: Record<string, string | string[] | undefined>) {
     'forwarded-for',
     'x-appengine-user-ip',
     'cf-pseudo-ipv4',
-    'x-forwarded-proto',
+    // Credentials
+    'cookie',
+    'referer',
 
     ...HOP_BY_HOP,
   ]);
@@ -227,10 +233,10 @@ function buildOutboundHeaders(
 }
 
 /**
- * Serve a NZB grab (`type: 'nzb'`) from the shared disk-backed grab
- * cache. Throws {@link APIError} on failure.
+ * Serve a NZB grab (`type: 'nzb'`) from the NZB cache. Throws
+ * {@link APIError} on failure.
  */
-async function serveNzbFromGrabCache(
+async function serveCachedNzb(
   method: string,
   res: Response,
   data: ProxyData,
@@ -239,7 +245,7 @@ async function serveNzbFromGrabCache(
 ): Promise<void> {
   let nzb: Buffer;
   try {
-    nzb = await downloadManager.fetchNzb(data.url);
+    nzb = await downloadManager.cachedNzb(data.url);
   } catch (error) {
     if (error instanceof NzbTooLargeError) {
       throw new APIError(constants.ErrorCode.BAD_REQUEST, 413, error.message);
@@ -269,7 +275,7 @@ async function serveNzbFromGrabCache(
   if (data.responseHeaders) {
     res.set(data.responseHeaders);
   }
-  logger.debug(`[${requestId}] Served NZB from grab cache`, {
+  logger.debug(`[${requestId}] Served NZB from cache`, {
     username,
     bytes: nzb.length,
     url: makeUrlLogSafe(data.url),
@@ -374,13 +380,7 @@ router.all(
         data.type === 'nzb' &&
         (req.method === 'GET' || req.method === 'HEAD')
       ) {
-        await serveNzbFromGrabCache(
-          req.method,
-          res,
-          data,
-          requestId,
-          auth.username
-        );
+        await serveCachedNzb(req.method, res, data, requestId, auth.username);
         return;
       }
 
