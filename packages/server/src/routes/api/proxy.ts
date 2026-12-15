@@ -21,6 +21,9 @@ import {
   downloadManager,
   NzbTooLargeError,
   BuiltinProxy,
+  banVideoUrl,
+  freshStreamBan,
+  streamBanVideo,
   streamRegistry,
   proxyTargetKey,
   PLAYBACK_PATH_PREFIX,
@@ -35,7 +38,7 @@ import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import { requireAdmin } from '../../middlewares/auth.js';
 import { corsMiddleware } from '../../middlewares/cors.js';
-import { StaticFiles } from '../../utils/static-errors.js';
+import { proxyRefusalRedirect } from '../../utils/static-errors.js';
 import { upstreamRetryDelay } from './upstream-retry.js';
 
 const logger = createLogger('server');
@@ -342,6 +345,8 @@ router.post(
   }
 );
 
+const PLAYBACK_METHODS = new Set(['GET', 'HEAD']);
+
 interface ProxyParams {
   encryptedAuthAndData: string;
   filename?: string; // optional
@@ -350,6 +355,16 @@ interface ProxyParams {
 router.all(
   '/:encryptedAuthAndData{/:filename}',
   async (req: Request<ProxyParams>, res: Response, next: NextFunction) => {
+    // Only GET and HEAD pass the ban check and stream admission, so no other
+    // method may reach the upstream. A CORS preflight is answered here.
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    if (!PLAYBACK_METHODS.has(req.method)) {
+      res.set('Allow', 'GET, HEAD, OPTIONS').status(405).end();
+      return;
+    }
     const startTime = Date.now();
     const requestId = Math.random().toString(36).substring(7);
     let upstreamResponse: Dispatcher.ResponseData | undefined;
@@ -370,6 +385,37 @@ router.all(
       auth = decodedAuth;
       data = decodedData;
       const filename = req.params.filename as string | undefined;
+
+      // Ahead of the NZB fetch and of HEAD probes, which never reach admission.
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        const banVideo = await streamBanVideo(auth.username);
+        if (banVideo) {
+          // An NZB fetch comes from a downloader, which cannot play the video.
+          const nzb = data.type === 'nzb';
+          logger.warn(
+            {
+              event: 'playback_proxy_refused',
+              request_id: requestId,
+              instance_id: streamRegistry.instanceId,
+              username: auth.username,
+              transport: 'proxy',
+              reason: 'banned',
+              status: nzb ? 403 : 302,
+              ban_video: true,
+            },
+            'playback proxy refused'
+          );
+          if (nzb) {
+            throw new APIError(
+              constants.ErrorCode.FORBIDDEN,
+              undefined,
+              'streaming is blocked for this user'
+            );
+          }
+          res.redirect(302, banVideo);
+          return;
+        }
+      }
 
       if (
         data.type === 'nzb' &&
@@ -425,12 +471,13 @@ router.all(
               transport: 'proxy',
               reason: session.verdict.reason,
               status: 302,
+              ban_video: Boolean(session.verdict.videoUrl),
             },
             'playback proxy refused'
           );
           res
             .status(302)
-            .redirect(`/static/${StaticFiles.CONTENT_PROXY_LIMIT_REACHED}`);
+            .redirect(proxyRefusalRedirect(session.verdict.videoUrl));
           return;
         }
         // A full-buffered player never notices a clean FIN.
@@ -540,6 +587,31 @@ router.all(
           await new Promise((resolve) => setTimeout(resolve, retryDelay));
           if (res.destroyed || req.socket.destroyed) {
             playbackOutcome = 'connection_closed';
+            return;
+          }
+          // A ban set on another replica while this request waited.
+          const ban = await freshStreamBan(
+            auth.username,
+            proxyTargetKey(data.url)
+          );
+          if (ban) {
+            const videoUrl = banVideoUrl(ban);
+            playbackOutcome = 'banned';
+            logger.warn(
+              {
+                event: 'playback_proxy_refused',
+                session_id: session?.ok ? session.handle.sessionId : undefined,
+                request_id: requestId,
+                instance_id: streamRegistry.instanceId,
+                username: auth.username,
+                transport: 'proxy',
+                reason: 'banned',
+                status: 302,
+                ban_video: Boolean(videoUrl),
+              },
+              'playback proxy refused'
+            );
+            res.redirect(302, proxyRefusalRedirect(videoUrl));
             return;
           }
           retryCount++;

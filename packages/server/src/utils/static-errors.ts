@@ -50,3 +50,15 @@ export function mapDebridErrorToStaticFile(code: string | undefined): string {
       return StaticFiles.INTERNAL_SERVER_ERROR;
   }
 }
+
+/** The ban video a refused stream's error carries, sent in place of the error video. */
+export function banVideoOf(body: unknown): string | undefined {
+  const url = (body as { banVideoUrl?: unknown } | null | undefined)
+    ?.banVideoUrl;
+  return typeof url === 'string' ? url : undefined;
+}
+
+/** Where a player goes when the built-in proxy refuses its stream. */
+export function proxyRefusalRedirect(videoUrl: string | undefined): string {
+  return videoUrl ?? `/static/${StaticFiles.CONTENT_PROXY_LIMIT_REACHED}`;
+}

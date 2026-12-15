@@ -11,14 +11,17 @@ export {
   type AdmissionInput,
 } from './limits.js';
 export {
+  banVideoUrl,
   configStreamUsernames,
   createStreamBan,
   findConfigBan,
   findStreamBan,
+  freshStreamBan,
   freshStreamBans,
   liftStreamBan,
   listStreamBans,
   refreshStreamBans,
+  streamBanVideo,
   type CreateStreamBanInput,
   type StreamBan,
   type StreamBanScope,
