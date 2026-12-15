@@ -49,6 +49,7 @@ import {
   createStreamBan,
   findConfigBan,
   findStreamBan,
+  freshStreamBan,
   freshStreamBans,
   liftStreamBan,
   refreshStreamBans,
@@ -369,6 +370,43 @@ describe('the cached ban list', () => {
     resolveRead([created as unknown as Record<string, unknown>]);
     await read;
     expect(findStreamBan('viewer')).toBeUndefined();
+  });
+
+  it('lets concurrent checks wait for the same reread', async () => {
+    await load();
+    vi.useFakeTimers({ now: Date.now() + 11_000 });
+    try {
+      let reads = 0;
+      let resolveRead!: (bans: Array<Record<string, unknown>>) => void;
+      state.listBans = () => {
+        reads++;
+        return new Promise((resolve) => (resolveRead = resolve));
+      };
+      const first = streamBanVideo('viewer');
+      const second = streamBanVideo('viewer');
+      await vi.advanceTimersByTimeAsync(0);
+      resolveRead([
+        ban({ username: 'viewer', reason: 'jjstreams-sharing-2h' }),
+      ]);
+      expect(await first).toBe('https://example.test/ban/2h.mp4');
+      expect(await second).toBe('https://example.test/ban/2h.mp4');
+      expect(reads).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for a reread the flush started instead of skipping it', async () => {
+    await load();
+    let resolveRead!: (bans: Array<Record<string, unknown>>) => void;
+    state.listBans = () => new Promise((resolve) => (resolveRead = resolve));
+    const flush = refreshStreamBans();
+    const video = streamBanVideo('viewer');
+    const covering = freshStreamBan('viewer');
+    resolveRead([ban({ username: 'viewer', reason: 'jjstreams-sharing-2h' })]);
+    await flush;
+    expect(await video).toBe('https://example.test/ban/2h.mp4');
+    expect((await covering)?.reason).toBe('jjstreams-sharing-2h');
   });
 
   it('decides on the cached list when a reread is slow', async () => {

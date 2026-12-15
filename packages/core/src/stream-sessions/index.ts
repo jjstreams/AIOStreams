@@ -16,6 +16,7 @@ export {
   createStreamBan,
   findConfigBan,
   findStreamBan,
+  freshStreamBan,
   freshStreamBans,
   liftStreamBan,
   listStreamBans,

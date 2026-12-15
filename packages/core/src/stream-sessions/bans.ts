@@ -50,8 +50,18 @@ function listBansWithin(ms: number): Promise<StreamBan[]> {
   ]).finally(() => clearTimeout(timer));
 }
 
-/** Replace the cached ban list from the DB. */
-export async function refreshStreamBans(): Promise<void> {
+/**
+ * Replace the cached ban list from the DB. A call made while a read is
+ * already running joins that read instead of starting a second one.
+ */
+export function refreshStreamBans(): Promise<void> {
+  refreshing ??= readStreamBans().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+async function readStreamBans(): Promise<void> {
   refreshedAt = Date.now();
   const writesBefore = localWrites;
   try {
@@ -72,15 +82,14 @@ export async function refreshStreamBans(): Promise<void> {
 
 /**
  * Rereads the list when it is older than `maxAgeMs`, for checks outside the
- * stream flush, which refreshes an idle replica only once a minute. Concurrent
- * callers share one read.
+ * stream flush, which refreshes an idle replica only once a minute. A read
+ * that is still running, whoever started it, is waited for rather than
+ * skipped, so no caller decides on the list that read is replacing.
  */
 export async function freshStreamBans(maxAgeMs: number): Promise<void> {
+  if (refreshing) return refreshing;
   if (Date.now() - refreshedAt <= maxAgeMs) return;
-  refreshing ??= refreshStreamBans().finally(() => {
-    refreshing = null;
-  });
-  await refreshing;
+  await refreshStreamBans();
 }
 
 function isLive(ban: StreamBan, now: number): boolean {
@@ -117,16 +126,14 @@ const BAN_VIDEO_MAX_AGE_MS = 10_000;
 const BAN_VIDEO_REFRESH_WAIT_MS = 500;
 
 /**
- * The video for this user's refused streams, or undefined. Checked before any
- * stream is opened, and rereads a ban list older than ten seconds so a new ban
- * reaches an idle replica as fast as a Jellyfin check does, waiting at most
- * half a second for it.
+ * Rereads a ban list older than ten seconds, or waits for a read already
+ * running, for at most half a second. A ban written on another replica
+ * therefore decides a stream request here at most ten seconds plus that half
+ * second after it was written, unless the read itself takes longer, in which
+ * case the request decides on the previous list and the read lands for the
+ * next one.
  */
-export async function streamBanVideo(
-  username: string
-): Promise<string | undefined> {
-  const { url, reasonPrefix } = appConfig.streams.banVideo;
-  if (!username || !url || !reasonPrefix) return undefined;
+async function freshStreamBansBriefly(): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([
     freshStreamBans(BAN_VIDEO_MAX_AGE_MS),
@@ -135,8 +142,36 @@ export async function streamBanVideo(
       timer.unref?.();
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The video for this user's refused streams, or undefined. Checked before any
+ * stream is opened, on a list kept as fresh as `freshStreamBansBriefly`
+ * allows, so a new ban reaches an idle replica as fast as a Jellyfin check
+ * does.
+ */
+export async function streamBanVideo(
+  username: string
+): Promise<string | undefined> {
+  const { url, reasonPrefix } = appConfig.streams.banVideo;
+  if (!username || !url || !reasonPrefix) return undefined;
+  await freshStreamBansBriefly();
   const ban = findStreamBan(username);
   return ban ? banVideoUrl(ban) : undefined;
+}
+
+/**
+ * The ban covering this user and target on a list kept as fresh as
+ * `freshStreamBansBriefly` allows, for a request that has been waiting since
+ * admission, such as a proxy retry.
+ */
+export async function freshStreamBan(
+  username: string,
+  targetKey?: string
+): Promise<StreamBan | undefined> {
+  if (!username) return undefined;
+  await freshStreamBansBriefly();
+  return findStreamBan(username, targetKey);
 }
 
 /**

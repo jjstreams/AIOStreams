@@ -16,7 +16,7 @@ const dbFile = vi.hoisted(() => {
   env.DATABASE_URI = `sqlite://${file}`;
   env.DISABLE_RATE_LIMITS = 'true';
   env.AIOSTREAMS_AUTH =
-    'banned:secret,blocked:secret,viewer:secret,remote:secret,nzbuser:secret';
+    'banned:secret,blocked:secret,viewer:secret,remote:secret,nzbuser:secret,retrier:secret';
   env.BAN_VIDEO_URL = 'https://example.test/ban/{level}.mp4';
   env.BAN_VIDEO_REASON_PREFIX = 'jjstreams-sharing-';
   return file;
@@ -30,6 +30,7 @@ import {
   encryptString,
   initDb,
   initialiseConfig,
+  liftStreamBan,
   StreamSessionRepository,
 } from '@aiostreams/core';
 
@@ -41,6 +42,7 @@ let upstream: Server;
 let base = '';
 let upstreamUrl = '';
 let upstreamHits = 0;
+let onRetryPath: (() => Promise<void>) | undefined;
 
 beforeAll(async () => {
   vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
@@ -50,8 +52,17 @@ beforeAll(async () => {
   server = app.listen(0);
   await new Promise<void>((resolve) => server.once('listening', resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  upstream = createServer((_req, res) => {
+  upstream = createServer((req, res) => {
     upstreamHits += 1;
+    if (req.url === '/retry.mp4' && onRetryPath) {
+      const before = onRetryPath;
+      onRetryPath = undefined;
+      void before().then(() => {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end('{"error": "Channel is stopping, retry shortly"}');
+      });
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': '4' });
     res.end('data');
   }).listen(0);
@@ -72,9 +83,13 @@ function encrypted(value: unknown): string {
   return enc.data;
 }
 
-function proxyPath(username: string, type: 'stream' | 'nzb' = 'stream') {
+function proxyPath(
+  username: string,
+  type: 'stream' | 'nzb' = 'stream',
+  url = upstreamUrl
+) {
   const auth = encrypted({ username, password: 'secret' });
-  const data = encrypted({ url: upstreamUrl, type });
+  const data = encrypted({ url, type });
   return `/api/v1/proxy/e.${auth}.${data}/movie.mp4`;
 }
 
@@ -142,6 +157,43 @@ describe('the built-in proxy under a video ban', () => {
     const head = await request(proxyPath('blocked'), 'HEAD');
     expect(head.location).not.toBe(VIDEO);
     expect(upstreamHits).toBe(hits + 1);
+  });
+
+  it('refuses every other method before the upstream, banned or not', async () => {
+    await videoBan('banned');
+    const hits = upstreamHits;
+    for (const username of ['banned', 'viewer']) {
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+        const res = await fetch(`${base}${proxyPath(username)}`, {
+          method,
+          body: method === 'DELETE' ? undefined : 'x',
+          redirect: 'manual',
+        });
+        expect(res.status).toBe(405);
+        expect(res.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+        expect(await res.text()).toBe('');
+      }
+    }
+    expect(await request(proxyPath('banned'), 'OPTIONS')).toEqual({
+      status: 204,
+      location: null,
+    });
+    expect(upstreamHits).toBe(hits);
+  });
+
+  it('checks the ban again before retrying an upstream that is stopping', async () => {
+    const retryUrl = upstreamUrl.replace('/movie.mp4', '/retry.mp4');
+    let banId = '';
+    onRetryPath = async () => {
+      banId = (await videoBan('retrier')).id;
+    };
+    const hits = upstreamHits;
+    expect(await request(proxyPath('retrier', 'stream', retryUrl))).toEqual({
+      status: 302,
+      location: VIDEO,
+    });
+    expect(upstreamHits).toBe(hits + 1);
+    await liftStreamBan(banId);
   });
 
   it('serves an unbanned user', async () => {
