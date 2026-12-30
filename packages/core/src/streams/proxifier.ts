@@ -85,6 +85,12 @@ export function evaluateProxyStream(
   return 'skip';
 }
 
+/** The addon's name for a stream whose parser gives it no filename. */
+function hintedFilename(stream: ParsedStream): string | undefined {
+  const name = stream.otherBehaviorHints?.filename;
+  return typeof name === 'string' && name ? name : undefined;
+}
+
 /** Whether this stream (and any URL it ultimately resolves to) should be proxied. */
 export function shouldProxyStream(
   stream: ParsedStream,
@@ -177,7 +183,7 @@ class Proxifier {
                 : undefined;
             return {
               url,
-              filename: stream.filename,
+              filename: stream.filename ?? hintedFilename(stream),
               headers,
               mediaInfo: identity?.releaseKeys.length
                 ? {

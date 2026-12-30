@@ -172,7 +172,11 @@ export class XtreamAddon {
             ),
             name: 'Xtream',
             description: 'Catch-up',
-            behaviorHints: { notWebReady: true, ...proxied },
+            behaviorHints: {
+              filename: `${nameOf(lineup, index)} - Catch-up`,
+              notWebReady: true,
+              ...proxied,
+            },
           },
         ];
       // Without an archive, a programme on now plays live.
@@ -186,8 +190,11 @@ export class XtreamAddon {
       url: this.client.liveUrl(ref.streamId, format),
       name: 'Xtream',
       description: format === 'm3u8' ? 'HLS' : 'MPEG-TS',
-      behaviorHints:
-        format === 'ts' ? { notWebReady: true, ...proxied } : proxied,
+      behaviorHints: {
+        filename: `${nameOf(lineup, index)} - Live`,
+        ...(format === 'ts' && { notWebReady: true }),
+        ...proxied,
+      },
     }));
   }
 
