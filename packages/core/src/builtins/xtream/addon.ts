@@ -3,6 +3,7 @@ import type { Manifest, Meta, MetaPreview, Stream } from '../../db/index.js';
 import { config as appConfig } from '../../config/index.js';
 import { getSimpleTextHash } from '../../utils/index.js';
 import { XtreamClient } from './api.js';
+import { orderFormats } from './format.js';
 import {
   type Lineup,
   channelCount,
@@ -199,15 +200,16 @@ export class XtreamAddon {
       // Without an archive, a programme on now plays live.
       if (ref.end <= now) return [];
     }
-    const formats = lineup.formats.length ? lineup.formats : ['m3u8', 'ts'];
-    return [...formats]
-      .sort((a, b) => (a === 'm3u8' ? -1 : b === 'm3u8' ? 1 : 0))
-      .map((format) => ({
-        url: this.client.liveUrl(ref.streamId, format),
-        name: 'Xtream',
-        description: format === 'm3u8' ? 'HLS' : 'MPEG-TS',
-        ...(format === 'ts' && { behaviorHints: { notWebReady: true } }),
-      }));
+    const formats = orderFormats(
+      lineup.formats.length ? lineup.formats : ['m3u8', 'ts'],
+      appConfig.builtins.xtream.format
+    );
+    return formats.map((format) => ({
+      url: this.client.liveUrl(ref.streamId, format),
+      name: 'Xtream',
+      description: format === 'm3u8' ? 'HLS' : 'MPEG-TS',
+      ...(format === 'ts' && { behaviorHints: { notWebReady: true } }),
+    }));
   }
 
   /** `<prefix><stream id>` for a channel, `:<start>:<end>` after it for a programme. */
