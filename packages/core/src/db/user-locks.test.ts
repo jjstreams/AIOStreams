@@ -3,40 +3,37 @@ import assert from 'node:assert/strict';
 // Load the core entry point first; config.ts and the services import each other.
 import '../index.js';
 import { hashUserLocks } from './user-locks.js';
-import { isPersonaLockHash, type UserData } from './schemas.js';
+import { isProfileLockHash, type UserData } from './schemas.js';
 import { verifyHash } from '../utils/crypto.js';
 
-const withUsers = (primaryLock?: string, personaLock?: string): UserData =>
+const withUsers = (ownerLock?: string, profileLock?: string): UserData =>
   ({
-    jellyfin: {
-      primary: { name: 'Owner', address: 'a1b2c3d4e5', lock: primaryLock },
-      personas: [{ id: 'kid', name: 'Kid', history: 'own', lock: personaLock }],
-    },
+    profiles: [
+      { id: '', name: 'Owner', address: 'a1b2c3d4e5', lock: ownerLock },
+      { id: 'kid', name: 'Kid', history: 'own', lock: profileLock },
+    ],
   }) as unknown as UserData;
 
 describe('hashUserLocks', () => {
-  it('hashes a plain PIN on the primary user and on a persona', async () => {
+  it('hashes a plain PIN on the owner and on another profile', async () => {
     const config = withUsers('1234', '987654');
     await hashUserLocks(config);
-    const primary = config.jellyfin!.primary!.lock!;
-    const persona = config.jellyfin!.personas![0].lock!;
-    assert.ok(isPersonaLockHash(primary));
-    assert.ok(isPersonaLockHash(persona));
-    assert.ok(await verifyHash('1234', primary));
-    assert.ok(await verifyHash('987654', persona));
+    const owner = config.profiles![0].lock!;
+    const other = config.profiles![1].lock!;
+    assert.ok(isProfileLockHash(owner));
+    assert.ok(isProfileLockHash(other));
+    assert.ok(await verifyHash('1234', owner));
+    assert.ok(await verifyHash('987654', other));
   });
 
   it('keeps a hash that is sent back unchanged', async () => {
     const first = withUsers('1234', '987654');
     await hashUserLocks(first);
-    const hash = first.jellyfin!.primary!.lock!;
-    const resent = withUsers(hash, first.jellyfin!.personas![0].lock);
+    const hash = first.profiles![0].lock!;
+    const resent = withUsers(hash, first.profiles![1].lock);
     await hashUserLocks(resent, first);
-    assert.equal(resent.jellyfin!.primary!.lock, hash);
-    assert.equal(
-      resent.jellyfin!.personas![0].lock,
-      first.jellyfin!.personas![0].lock
-    );
+    assert.equal(resent.profiles![0].lock, hash);
+    assert.equal(resent.profiles![1].lock, first.profiles![1].lock);
   });
 
   it('keeps the stored hash when the same plain PIN is sent again', async () => {
@@ -44,14 +41,8 @@ describe('hashUserLocks', () => {
     await hashUserLocks(stored);
     const resave = withUsers('1234', '987654');
     await hashUserLocks(resave, stored);
-    assert.equal(
-      resave.jellyfin!.primary!.lock,
-      stored.jellyfin!.primary!.lock
-    );
-    assert.equal(
-      resave.jellyfin!.personas![0].lock,
-      stored.jellyfin!.personas![0].lock
-    );
+    assert.equal(resave.profiles![0].lock, stored.profiles![0].lock);
+    assert.equal(resave.profiles![1].lock, stored.profiles![1].lock);
   });
 
   it('hashes a changed PIN anew', async () => {
@@ -59,8 +50,8 @@ describe('hashUserLocks', () => {
     await hashUserLocks(stored);
     const changed = withUsers('5678');
     await hashUserLocks(changed, stored);
-    const lock = changed.jellyfin!.primary!.lock!;
-    assert.notEqual(lock, stored.jellyfin!.primary!.lock);
+    const lock = changed.profiles![0].lock!;
+    assert.notEqual(lock, stored.profiles![0].lock);
     assert.ok(await verifyHash('5678', lock));
   });
 
@@ -68,11 +59,21 @@ describe('hashUserLocks', () => {
     const stored = withUsers('1234', '1234');
     await hashUserLocks(stored);
     const swapped = withUsers(undefined, '1234');
-    swapped.jellyfin!.personas![0].id = 'other';
+    swapped.profiles![1].id = 'other';
     await hashUserLocks(swapped, stored);
-    assert.notEqual(
-      swapped.jellyfin!.personas![0].lock,
-      stored.jellyfin!.personas![0].lock
-    );
+    assert.notEqual(swapped.profiles![1].lock, stored.profiles![1].lock);
+  });
+
+  it('keeps the hashes of a configuration stored before profiles', async () => {
+    const hashed = withUsers('1234', '987654');
+    await hashUserLocks(hashed);
+    const [owner, kid] = hashed.profiles!;
+    const stored = {
+      jellyfin: { primary: owner, personas: [kid] },
+    } as unknown as UserData;
+    const resave = withUsers('1234', '987654');
+    await hashUserLocks(resave, stored);
+    assert.equal(resave.profiles![0].lock, owner.lock);
+    assert.equal(resave.profiles![1].lock, kid.lock);
   });
 });

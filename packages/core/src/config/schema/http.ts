@@ -5,15 +5,12 @@ import {
   applyUserAgentTemplate,
   urlOrUrlList,
   userAgentMap,
-  userAgentString,
 } from './helpers.js';
 import type { RuntimeConfigSection } from '../types.js';
 
-const stringRecord = z.record(z.string(), z.string());
-
 export const httpSchema = {
   defaultUserAgent: {
-    schema: userAgentString,
+    schema: z.string(),
     transform: applyUserAgentTemplate,
     default: 'AIOStreams/{version}',
     label: 'Default user agent',
@@ -24,7 +21,7 @@ export const httpSchema = {
     secret: false,
   },
   aiostreamsUserAgent: {
-    schema: userAgentString,
+    schema: z.string(),
     transform: applyUserAgentTemplate,
     default: 'AIOStreams/{version}',
     label: 'AIOStreams user agent',
@@ -46,14 +43,26 @@ export const httpSchema = {
       'User-Agent (which may use the `{version}` / `{random}` placeholders, like ' +
       '`DEFAULT_USER_AGENT`) or a `{preset}` reference to a built-in header set ' +
       '(`{sabnzbd}`, `{nzbget}`, `{sonarr}`, `{radarr}`, `{prowlarr}`, ' +
-      '`{nzbhydra2}`, `{chrome}`). Env shape: `key1:value1,key2:value2,...`. When several keys ' +
+      '`{nzbhydra2}`, `{vlc}`, `{chrome}`). Env shape: `key1:value1,key2:value2,...`. When several keys ' +
       'match a request the most specific one wins - exact host, then wildcard ' +
       'host (`*.host`), then `[context]`, then global `*` - and the chosen value ' +
       'overrides the default user agent. Example: ' +
-      '`[nzb_grabs]:{sabnzbd},indexer.com:{prowlarr}`',
+      '`[nzb_grabs]:{sabnzbd},indexer.com:{prowlarr}`. A preset also sends the ' +
+      'request the way that client does, with its TLS and HTTP/2 fingerprint, when the `impersonate` program is available.',
     env: ['REQUEST_HEADER_OVERRIDES', 'HOSTNAME_USER_AGENT_OVERRIDES'],
     requiresRestart: false,
     secret: false,
+  },
+  impersonationPath: {
+    schema: z.string().min(1),
+    default: 'impersonate',
+    label: 'Impersonation program',
+    description:
+      'The program that sends requests for `{preset}` overrides exactly as that client would. Leave it as **impersonate** to use the one on the PATH, which the Docker image includes. Without it, presets only change the headers.',
+    env: 'IMPERSONATION_PATH',
+    requiresRestart: true,
+    secret: false,
+    ui: { hidden: true },
   },
   addonProxy: {
     schema: urlOrUrlList,
@@ -83,19 +92,21 @@ export const httpSchema = {
     secret: false,
   },
   requestUrlMappings: {
-    schema: z.union([stringRecord, z.string()]).transform((value) => {
-      if (typeof value === 'object') return value;
-      const trimmed = value.trim();
-      if (!trimmed) return {} as Record<string, string>;
-      const parsed = JSON.parse(trimmed) as Record<string, string>;
-      const out: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        const ku = new URL(k.replace(/\/$/, ''));
-        const vu = new URL(v.replace(/\/$/, ''));
-        out[ku.origin] = vu.origin;
-      }
-      return out;
-    }),
+    schema: z
+      .union([z.record(z.string(), z.string()), z.string()])
+      .transform((value) => {
+        if (typeof value === 'object') return value;
+        const trimmed = value.trim();
+        if (!trimmed) return {} as Record<string, string>;
+        const parsed = JSON.parse(trimmed) as Record<string, string>;
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          const ku = new URL(k.replace(/\/$/, ''));
+          const vu = new URL(v.replace(/\/$/, ''));
+          out[ku.origin] = vu.origin;
+        }
+        return out;
+      }),
     default: {} as Record<string, string>,
     label: 'Request URL mappings',
     description:

@@ -17,7 +17,7 @@ import {
   type BandwidthWindow,
 } from './bandwidth.js';
 import { connectionLimitFor, globalConnectionLimit } from './limits.js';
-import type { LiveStreamSession } from './types.js';
+import type { LiveStreamSession, StreamTransport } from './types.js';
 
 const logger = createLogger('streams');
 
@@ -177,7 +177,7 @@ export interface StreamBandwidthOverview {
   periodStart: number;
   periodMode: 'rolling' | 'monthly';
   total: number;
-  byTransport: Record<'usenet' | 'proxy', number>;
+  byTransport: Record<StreamTransport, number>;
   byUser: Array<{
     username: string;
     bytes: number;

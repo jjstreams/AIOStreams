@@ -6,6 +6,7 @@ import type {
   Variant,
   VariantSelectorLocation,
 } from '../db/schemas.js';
+import { profileById } from '../utils/profiles.js';
 import { compileRegex } from '../utils/regex.js';
 import { RegexAccess } from '../utils/regex-access.js';
 import {
@@ -94,6 +95,9 @@ function variantsEnabled(userData: UserData): boolean {
   return true;
 }
 
+/** `@<profile id>`, or a bare `@` for the owner. */
+const PROFILE_SELECTOR = /^@([a-z0-9][a-z0-9_-]{0,31})?$/;
+
 /** Comma separated, applied left to right. */
 export function parseVariantSelector(raw: unknown): string[] {
   const value = Array.isArray(raw) ? raw[0] : raw;
@@ -108,11 +112,22 @@ export function parseVariantSelector(raw: unknown): string[] {
   const unique = ids.filter((id) => !seen.has(id) && seen.add(id));
 
   for (const id of unique) {
-    if (!VARIANT_ID_PATTERN.test(id)) {
+    if (!VARIANT_ID_PATTERN.test(id) && !PROFILE_SELECTOR.test(id)) {
       throw new VariantSelectionError(`Invalid variant id "${id}".`);
     }
   }
   return unique;
+}
+
+function withProfileVariants(userData: UserData, selected: string[]): string[] {
+  const ids = selected.flatMap((id) => {
+    const profile = PROFILE_SELECTOR.exec(id);
+    if (!profile) return [id];
+    const found = profileById(userData, profile[1] ?? '');
+    if (!found) throw new VariantSelectionError(`Unknown profile "${id}".`);
+    return found.variants ?? [];
+  });
+  return [...new Set(ids)];
 }
 
 export interface ApplyVariantsResult {
@@ -197,18 +212,8 @@ export function applyVariants(
     applied.push(variant.id.toLowerCase());
   }
 
-  // Scripts cannot name this path, but `set jellyfin = ...` could still replace it.
-  if (userData.jellyfin?.personas) {
-    result.jellyfin = {
-      ...result.jellyfin,
-      personas: userData.jellyfin.personas,
-    };
-  } else if (result.jellyfin?.personas) {
-    result.jellyfin = { ...result.jellyfin, personas: undefined };
-  }
-  const pinned = withOwnAccountLock(result, userData);
-  pinned.activeVariants = applied;
-  return { userData: pinned, applied, notes };
+  result.activeVariants = applied;
+  return { userData: result, applied, notes };
 }
 
 /**
@@ -323,7 +328,9 @@ export function withVariantSelector(
   location: VariantSelectorLocation = 'query'
 ): string {
   if (!activeVariants?.length) return `${base}${resource}`;
-  const ids = activeVariants.map(encodeURIComponent).join(',');
+  const ids = activeVariants
+    .map((id) => encodeURIComponent(id).replace(/^%40/, '@'))
+    .join(',');
   if (location === 'path') {
     return `${base}/${VARIANT_PATH_SEGMENT}/${ids}${resource}`;
   }
@@ -447,40 +454,54 @@ export async function evaluateVariantConditions(
   };
 }
 
-export interface ActivateVariantsResult extends ApplyVariantsResult {
-  /** Ids that applied because their own condition matched. */
-  auto: string[];
+export type RequestVariants = Pick<
+  UserData,
+  'activeVariants' | 'autoVariants' | 'healthResults'
+>;
+
+export interface SelectedVariants {
+  ids: string[];
+  request: RequestVariants;
 }
 
 /**
- * Resolves the variants for a request: those the URL selected, plus those whose
+ * The variants for a request: those the URL selected, plus those whose
  * condition matched. Auto matches apply first so an explicit selection wins
  * where the two write to the same field.
  */
-export async function activateVariants(
+export async function selectVariants(
   userData: UserData,
   selected: string[],
   context: VariantRequestContext
-): Promise<ActivateVariantsResult> {
-  if (userData.healthChecks?.length) {
-    userData.healthResults = await resolveHealthResults(userData);
-  }
+): Promise<SelectedVariants> {
+  const healthResults = userData.healthChecks?.length
+    ? await resolveHealthResults(userData)
+    : userData.healthResults;
 
-  const { matched } = await evaluateVariantConditions(userData, context);
-  const auto = matched.filter((id) => !selected.includes(id));
-
-  const result = applyVariants(userData, [...auto, ...selected]);
-  if (!result.applied.length) return { ...result, auto: [] };
-
-  // applyVariants credits everything to activeVariants; split them back apart,
-  // since only an explicit selection belongs in the addon id and self URLs.
-  result.userData.activeVariants = result.applied.filter((id) =>
-    selected.includes(id)
+  const { matched } = await evaluateVariantConditions(
+    { ...userData, healthResults },
+    context
   );
-  result.userData.autoVariants = result.applied.filter((id) =>
-    auto.includes(id)
-  );
-  return { ...result, auto: result.userData.autoVariants };
+  const chosen = withProfileVariants(userData, selected);
+  const auto = matched.filter((id) => !chosen.includes(id));
+  const ids = [...auto, ...chosen];
+  // The token, not its variants, so the addon id survives changes to them.
+  const profiles = selected.filter((id) => PROFILE_SELECTOR.test(id));
+  if (!ids.length && !profiles.length)
+    return { ids, request: { healthResults } };
+
+  // Split, since only an explicit selection belongs in the addon id and self URLs.
+  return {
+    ids,
+    request: {
+      healthResults,
+      activeVariants: [
+        ...profiles,
+        ...chosen.filter((id) => selected.includes(id)),
+      ],
+      autoVariants: auto,
+    },
+  };
 }
 
 /** Every expression-bearing field that may call `health()`. */
@@ -658,16 +679,3 @@ export function knownHealthCheckIds(userData: UserData): string[] {
 }
 
 export type { HealthResult, VariantRequestContext };
-
-/** The account's PIN is always the config's own, whatever else was merged or applied. */
-export function withOwnAccountLock(result: UserData, own: UserData): UserData {
-  const lock = own.jellyfin?.primary?.lock;
-  if (result.jellyfin?.primary?.lock === lock) return result;
-  return {
-    ...result,
-    jellyfin: {
-      ...result.jellyfin,
-      primary: { ...result.jellyfin?.primary, lock },
-    },
-  };
-}

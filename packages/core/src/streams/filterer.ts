@@ -7,6 +7,8 @@ import {
   constants,
   compileRegex,
   formRegexFromKeywords,
+  nextTurn,
+  turnSpent,
 } from '../utils/index.js';
 import { LANGUAGES, StreamType } from '../utils/constants.js';
 import {
@@ -32,8 +34,6 @@ import { ReleaseDate } from '../metadata/tmdb.js';
 import { StreamContext, ExtendedMetadata } from './context.js';
 
 const logger = createLogger('filterer');
-
-const FILTER_SLICE_MS = 8;
 
 const releaseDateFormat = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
@@ -490,12 +490,8 @@ class StreamFilterer {
     }
 
     if (requestedTitleStrings.length) {
-      let reconcileSliceStart = performance.now();
       for (const stream of streams) {
-        if (performance.now() - reconcileSliceStart >= FILTER_SLICE_MS) {
-          await new Promise((resolve) => setImmediate(resolve));
-          reconcileSliceStart = performance.now();
-        }
+        if (turnSpent()) await nextTurn();
         if (!stream.parsedFile?.title) continue;
         const reconciled = reconcileParsedName(
           stream.parsedFile,
@@ -1469,6 +1465,18 @@ class StreamFilterer {
         : [normMin, normMax];
     };
 
+    type OpenRange = [number | undefined, number | undefined];
+    /** Inclusive, like the required ranges; an open end matches anything. */
+    const inRange = (value: number, [min, max]: OpenRange) =>
+      (min === undefined || value >= min) &&
+      (max === undefined || value <= max);
+    const rangeLabel = ([min, max]: OpenRange, unit = '') =>
+      min === undefined
+        ? `<= ${max}${unit}`
+        : max === undefined
+          ? `>= ${min}${unit}`
+          : `${min}-${max}${unit}`;
+
     const normaliseSeederRange = (
       seederRange: [number, number] | undefined
     ) => {
@@ -1787,38 +1795,22 @@ class StreamFilterer {
         includedSeederRange &&
         (!this.userData.seederRangeTypes?.length ||
           (typeForSeederRange &&
-            this.userData.seederRangeTypes.includes(typeForSeederRange)))
+            this.userData.seederRangeTypes.includes(typeForSeederRange))) &&
+        inRange(stream.torrent?.seeders ?? 0, includedSeederRange)
       ) {
-        if (
-          includedSeederRange[0] &&
-          (stream.torrent?.seeders ?? 0) > includedSeederRange[0]
-        ) {
-          this.incrementIncludedReason('seeder', `>${includedSeederRange[0]}`);
-          return true;
-        }
-        if (
-          includedSeederRange[1] &&
-          (stream.torrent?.seeders ?? 0) < includedSeederRange[1]
-        ) {
-          this.incrementIncludedReason('seeder', `<${includedSeederRange[1]}`);
-          return true;
-        }
+        this.incrementIncludedReason('seeder', rangeLabel(includedSeederRange));
+        return true;
       }
 
       if (
         includedAgeRange &&
         (!this.userData.ageRangeTypes?.length ||
           (typeForAgeRange &&
-            this.userData.ageRangeTypes.includes(typeForAgeRange)))
+            this.userData.ageRangeTypes.includes(typeForAgeRange))) &&
+        inRange(stream.age ?? 0, includedAgeRange)
       ) {
-        if (includedAgeRange[0] && (stream.age ?? 0) > includedAgeRange[0]) {
-          this.incrementIncludedReason('age', `>${includedAgeRange[0]}h`);
-          return true;
-        }
-        if (includedAgeRange[1] && (stream.age ?? 0) < includedAgeRange[1]) {
-          this.incrementIncludedReason('age', `<${includedAgeRange[1]}h`);
-          return true;
-        }
+        this.incrementIncludedReason('age', rangeLabel(includedAgeRange, 'h'));
+        return true;
       }
 
       if (
@@ -2237,28 +2229,14 @@ class StreamFilterer {
         excludedSeederRange &&
         (!this.userData.seederRangeTypes?.length ||
           (typeForSeederRange &&
-            this.userData.seederRangeTypes.includes(typeForSeederRange)))
+            this.userData.seederRangeTypes.includes(typeForSeederRange))) &&
+        inRange(stream.torrent?.seeders ?? 0, excludedSeederRange)
       ) {
-        if (
-          excludedSeederRange[0] &&
-          (stream.torrent?.seeders ?? 0) > excludedSeederRange[0]
-        ) {
-          this.incrementRemovalReason(
-            'excludedSeederRange',
-            `< ${excludedSeederRange[0]}`
-          );
-          return false;
-        }
-        if (
-          excludedSeederRange[1] &&
-          (stream.torrent?.seeders ?? 0) < excludedSeederRange[1]
-        ) {
-          this.incrementRemovalReason(
-            'excludedSeederRange',
-            `> ${excludedSeederRange[1]}`
-          );
-          return false;
-        }
+        this.incrementRemovalReason(
+          'excludedSeederRange',
+          rangeLabel(excludedSeederRange)
+        );
+        return false;
       }
 
       if (
@@ -2291,22 +2269,14 @@ class StreamFilterer {
         excludedAgeRange &&
         (!this.userData.ageRangeTypes?.length ||
           (typeForAgeRange &&
-            this.userData.ageRangeTypes.includes(typeForAgeRange)))
+            this.userData.ageRangeTypes.includes(typeForAgeRange))) &&
+        inRange(stream.age ?? 0, excludedAgeRange)
       ) {
-        if (excludedAgeRange[0] && (stream.age ?? 0) > excludedAgeRange[0]) {
-          this.incrementRemovalReason(
-            'excludedAgeRange',
-            `< ${excludedAgeRange[0]}h`
-          );
-          return false;
-        }
-        if (excludedAgeRange[1] && (stream.age ?? 0) < excludedAgeRange[1]) {
-          this.incrementRemovalReason(
-            'excludedAgeRange',
-            `> ${excludedAgeRange[1]}h`
-          );
-          return false;
-        }
+        this.incrementRemovalReason(
+          'excludedAgeRange',
+          rangeLabel(excludedAgeRange, 'h')
+        );
+        return false;
       }
 
       if (!shouldPassthroughStage(stream, 'year')) {
@@ -2426,8 +2396,7 @@ class StreamFilterer {
         : undefined;
 
       let finalBitrateRange:
-        | [number | undefined, number | undefined]
-        | undefined;
+        [number | undefined, number | undefined] | undefined;
       if (type === 'movie') {
         finalBitrateRange =
           normaliseBitrateRange(resolutionBitrateRange?.movies) ||
@@ -2523,6 +2492,7 @@ class StreamFilterer {
       for (const stream of filterableStreams.concat(
         includedWithoutPassthrough
       )) {
+        if (turnSpent()) await nextTurn();
         regexDecisionsMap.set(stream.id, {
           includedByRegex: includedRegexPatterns
             ? testRegexes(stream, includedRegexPatterns)
@@ -2549,12 +2519,8 @@ class StreamFilterer {
 
     const filterPassStart = Date.now();
     const filteredStreams: ParsedStream[] = [];
-    let filterSliceStart = performance.now();
     for (const stream of filterableStreams) {
-      if (performance.now() - filterSliceStart >= FILTER_SLICE_MS) {
-        await new Promise((resolve) => setImmediate(resolve));
-        filterSliceStart = performance.now();
-      }
+      if (turnSpent()) await nextTurn();
       if (shouldKeepStream(stream)) filteredStreams.push(stream);
     }
     filterPassMs = Date.now() - filterPassStart;
@@ -2643,6 +2609,7 @@ class StreamFilterer {
       const { expression, enabled } =
         typeof item === 'string' ? { expression: item, enabled: true } : item;
       if (!enabled) continue;
+      if (turnSpent()) await nextTurn();
       const selectedStreams = await selector.select(streams, expression);
       if (!suppressStatistics) {
         this.filterStatistics.included.streamExpression.total +=
@@ -2733,6 +2700,7 @@ class StreamFilterer {
         const { expression, enabled } =
           typeof item === 'string' ? { expression: item, enabled: true } : item;
         if (!enabled) continue;
+        if (turnSpent()) await nextTurn();
         try {
           // Always select from the current filteredStreams (not yet modified by this loop)
           const selectedStreams = await selector.select(
@@ -2796,6 +2764,7 @@ class StreamFilterer {
 
       for (const item of requiredStreamExpressions) {
         const { expression } = item;
+        if (turnSpent()) await nextTurn();
         try {
           const selectedStreams = await selector.select(
             streams.filter(

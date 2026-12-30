@@ -2,39 +2,37 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import {
   AIOStreams,
   APIError,
-  Cache,
-  accountScope,
-  activateVariants,
   config as appConfig,
   constants,
   createLogger,
   extractAuth,
   findConfigBan,
   freshStreamBans,
-  getDb,
   getSimpleTextHash,
   isConfigUuid,
   isEncrypted,
   JellyfinAddressRepository,
-  PERSONA_PIN_PATTERN,
   PRIMARY_ADDRESS_USER,
+  PROFILE_PIN_PATTERN,
+  isOwner,
+  ownerOf,
+  ownerScope,
+  profileById,
+  profilesOf,
   verifyHash,
   mintToken,
   readToken,
   resolveConfigAlias,
   makeUrlLogSafe,
   memoScope,
-  personaUserId,
+  profileUserId,
   recordClientAgent,
   serverId as instanceServerId,
-  sql,
-  UserRepository,
-  validateConfig,
   decryptString,
   type ClientInfo,
   type ItemBuildContext,
   type JellyfinApiKey,
-  type JellyfinPersona,
+  type Profile,
   exposedCatalogs,
   guessLeaf,
   leafEvidenceFor,
@@ -47,7 +45,7 @@ import {
   type UserData,
   type WatchScope,
 } from '@aiostreams/core';
-import { syncUserDataUrls } from '../../utils/syncUserData.js';
+import { loadConfig, type LoadedConfig } from '../../utils/loaded-config.js';
 import { buildVariantRequestContext } from '../../utils/variant-context.js';
 import {
   attemptLimiter,
@@ -67,16 +65,15 @@ export interface JellyfinRequestContext {
   encryptedPassword: string;
   userData: UserData;
   userId: string;
-  /** Who is signed in; null for the account. */
-  persona: JellyfinPersona | null;
+  profile: Profile;
   /**
-   * Set when the primary user signed in with its PIN alone. Such a session acts
-   * for the primary user only, as any other user acts for itself.
+   * Set when the owner signed in with its PIN alone. Such a session acts for
+   * the owner only, as any other profile acts for itself: see `actsForAll`.
    */
   pinOnly: PinOnlyClaim | null;
   /** Set for API-key requests, which act for any user the URL names. */
   apiKey: JellyfinApiKey | null;
-  /** The history in use: the account's when the persona shares it. */
+  /** The history in use: the owner's when the profile shares it. */
   watch: WatchScope;
   serverId: string;
   /** Absolute origin plus mount path, e.g. https://host/jellyfin */
@@ -85,8 +82,8 @@ export interface JellyfinRequestContext {
   client: ClientInfo;
   build: ItemBuildContext;
   engine(): Promise<AIOStreams>;
-  /** The primary user's configuration, whose sinks are the ones trackers sync with. */
-  primaryEngine(): Promise<AIOStreams>;
+  /** The owner's configuration, whose sinks are the ones trackers sync with. */
+  ownerEngine(): Promise<AIOStreams>;
   /** Playback memos are keyed by this, so a config change never reuses them. */
   scope(): string;
   /** Metas fetched while serving this request, keyed `type|id`. */
@@ -97,78 +94,7 @@ export interface JellyfinRequestContext {
   leafEvidence(): Promise<LeafEvidence>;
 }
 
-/*
- * The expensive, request-independent part of serving a config (load, decrypt,
- * sync remote lists, validate) is cached per config; the engine itself is
- * built per request because it carries request state.
- */
-interface CachedConfig {
-  userData: UserData;
-  /** As saved, for variants to patch before the sync and validation. */
-  stored: UserData;
-  updatedAt: string;
-  loadedAt: number;
-  checkedAt: number;
-}
-const CONFIG_TTL = 300;
-const RECHECK_MS = 30_000;
-/* `memory` is required: the config must not leave the process, and a JSON
- * round trip would drop its `undefined` fields. */
-const configCache = Cache.getInstance<string, CachedConfig>(
-  'jellyfin-config',
-  5000,
-  'memory',
-  { clone: false }
-);
-const inFlight = new Map<string, Promise<CachedConfig | null>>();
-
-async function configUpdatedAt(uuid: string): Promise<string> {
-  const row = await getDb().maybeOne<{ updated_at: string | Date | null }>(
-    sql`SELECT updated_at FROM users WHERE uuid = ${uuid}`
-  );
-  const v = row?.updated_at;
-  return v instanceof Date ? v.toISOString() : String(v ?? '');
-}
-
-async function loadConfig(
-  uuid: string,
-  encryptedPassword: string
-): Promise<CachedConfig | null> {
-  const dec = decryptString(encryptedPassword);
-  if (!dec.success || dec.data == null) return null;
-  let userData: UserData | null;
-  try {
-    userData = await UserRepository.getUser(uuid, dec.data);
-  } catch (error) {
-    if (
-      error instanceof APIError &&
-      error.code === constants.ErrorCode.USER_INVALID_DETAILS
-    ) {
-      return null;
-    }
-    throw error;
-  }
-  if (!userData) return null;
-  userData.uuid = uuid;
-  userData.encryptedPassword = encryptedPassword;
-  userData.ip = undefined;
-  const stored = structuredClone(userData);
-  return {
-    userData: await syncAndValidate(userData),
-    stored,
-    updatedAt: await configUpdatedAt(uuid),
-    loadedAt: Date.now(),
-    checkedAt: Date.now(),
-  };
-}
-
-async function syncAndValidate(userData: UserData): Promise<UserData> {
-  return validateConfig(await syncUserDataUrls(userData), {
-    skipVariantValidation: true,
-    skipErrorsFromAddonsOrProxies: true,
-    decryptValues: true,
-  });
-}
+const CONFIG_MAX_AGE_MS = 30_000;
 
 /**
  * The configuration a `/u/<alias>` picker address names. Aliases are lowercase,
@@ -193,7 +119,7 @@ const ADDRESS_CODE = /^[a-z0-9]{4,32}$/;
 export async function resolveAddressCode(code: string): Promise<{
   uuid: string;
   encryptedPassword: string;
-  persona?: string;
+  profile?: string;
 } | null> {
   const lower = code.toLowerCase();
   return ADDRESS_CODE.test(lower)
@@ -207,38 +133,23 @@ export async function resolveUuid(uuidOrAlias: string): Promise<string | null> {
   return alias?.uuid ?? null;
 }
 
-/** The cached entry, whose `updatedAt` identifies the configuration version. */
-export async function resolveConfigEntry(
+async function loadedConfig(
   uuid: string,
   encryptedPassword: string
-): Promise<CachedConfig | null> {
-  const key = `${uuid}|${getSimpleTextHash(encryptedPassword)}`;
-  let entry = await configCache.get(key).catch(() => undefined);
-  if (entry && Date.now() - entry.checkedAt > RECHECK_MS) {
-    // Synced lists were merged in at load, so an unchanged config still expires.
-    const expired = Date.now() - entry.loadedAt > CONFIG_TTL * 1000;
-    if (expired || (await configUpdatedAt(uuid)) !== entry.updatedAt) {
-      await configCache.delete(key).catch(() => undefined);
-      entry = undefined;
-    } else {
-      entry = { ...entry, checkedAt: Date.now() };
-      void configCache.set(key, entry, CONFIG_TTL).catch(() => undefined);
+): Promise<LoadedConfig | null> {
+  const { success, data: password } = decryptString(encryptedPassword);
+  if (!success) return null;
+  try {
+    return await loadConfig(uuid, password, CONFIG_MAX_AGE_MS);
+  } catch (error) {
+    if (
+      error instanceof APIError &&
+      error.code === constants.ErrorCode.USER_INVALID_DETAILS
+    ) {
+      return null;
     }
+    throw error;
   }
-  if (!entry) {
-    let pending = inFlight.get(key);
-    if (!pending) {
-      pending = loadConfig(uuid, encryptedPassword).finally(() =>
-        inFlight.delete(key)
-      );
-      inFlight.set(key, pending);
-    }
-    const loaded = await pending;
-    if (!loaded) return null;
-    void configCache.set(key, loaded, CONFIG_TTL).catch(() => undefined);
-    entry = loaded;
-  }
-  return entry;
 }
 
 /**
@@ -249,8 +160,8 @@ export async function resolveConfig(
   uuid: string,
   encryptedPassword: string
 ): Promise<UserData | null> {
-  const entry = await resolveConfigEntry(uuid, encryptedPassword);
-  return entry?.userData ?? null;
+  const loaded = await loadedConfig(uuid, encryptedPassword);
+  return loaded && (await loaded.resolve()).userData;
 }
 
 /**
@@ -267,8 +178,8 @@ export async function resolveConfigFor(
 ): Promise<{ uuid: string; userData: UserData } | null> {
   const uuid = await resolveUuid(uuidOrAlias);
   if (!uuid) return null;
-  const entry = await resolveConfigEntry(uuid, encryptedPassword);
-  return entry ? { uuid, userData: entry.userData } : null;
+  const userData = await resolveConfig(uuid, encryptedPassword);
+  return userData && { uuid, userData };
 }
 
 /** How stale the ban list may be on a Jellyfin check, on a replica whose streams are idle. */
@@ -303,7 +214,7 @@ export async function refusedAsBlocked(
 export interface TokenUser {
   uuid: string;
   userData: UserData;
-  persona: JellyfinPersona | null;
+  profile: Profile;
   userId: string;
   watch: WatchScope;
   payload: TokenPayload;
@@ -321,79 +232,45 @@ export async function userForToken(token: string): Promise<TokenUser | null> {
   if (!resolved) return null;
   const { uuid, userData } = resolved;
   if (await configBlocked(uuid, userData)) return null;
-  const persona = payload.k ? personaById(userData, payload.k) : null;
-  if (payload.k && !persona) return null;
-  if ((payload.l ?? '') !== lockTag(userData, persona)) return null;
-  if (payload.n && (persona || !pinOnlyHolds(userData, payload.n))) return null;
+  const profile = profileById(userData, payload.k ?? '');
+  if (!profile) return null;
+  if ((payload.l ?? '') !== lockTag(profile)) return null;
+  if (payload.n && (!isOwner(profile) || !pinOnlyHolds(userData, payload.n)))
+    return null;
   return {
     uuid,
     userData,
-    persona,
-    userId: personaUserId(uuid, persona?.id ?? ''),
-    watch: watchScopeOf(uuid, persona),
+    profile,
+    userId: profileUserId(uuid, profile.id),
+    watch: watchScopeOf(uuid, profile),
     payload,
   };
 }
 
-/** A persona with a history of its own keeps its watch state and preferences apart. */
-export function watchScopeOf(
-  uuid: string,
-  persona: JellyfinPersona | null | undefined
-): WatchScope {
-  return persona && persona.history !== 'shared'
-    ? { uuid, persona: persona.id }
-    : accountScope(uuid);
+export function watchScopeOf(uuid: string, profile: Profile): WatchScope {
+  return profile.history === 'shared'
+    ? ownerScope(uuid)
+    : { uuid, profile: profile.id };
 }
 
-export function personasOf(userData: UserData): JellyfinPersona[] {
-  return userData.jellyfin?.personas ?? [];
-}
-
-export function personaById(
-  userData: UserData,
-  id: string
-): JellyfinPersona | null {
-  return personasOf(userData).find((p) => p.id === id) ?? null;
-}
-
-/** What a client types or posts back: the id, or the name it was shown. */
-export function personaByName(
+/** What a client types or posts back for a profile other than the owner: its id or name. */
+export function profileByName(
   userData: UserData,
   name: string
-): JellyfinPersona | null {
+): Profile | null {
   const wanted = name.trim().toLowerCase();
   if (!wanted) return null;
   return (
-    personasOf(userData).find(
-      (p) => p.id === wanted || p.name.trim().toLowerCase() === wanted
+    profilesOf(userData).find(
+      (p) =>
+        !isOwner(p) &&
+        (p.id === wanted || p.name?.trim().toLowerCase() === wanted)
     ) ?? null
   );
 }
 
-export function personaLocked(
-  persona: JellyfinPersona | null | undefined
-): boolean {
-  return !!persona?.lock;
-}
-
-/** The PIN hash of a persona, or of the account for `null`. */
-export function lockOf(
-  userData: Pick<UserData, 'jellyfin'>,
-  persona: JellyfinPersona | null
-): string | undefined {
-  return persona ? persona.lock : userData.jellyfin?.primary?.lock;
-}
-
-export function accountLocked(userData: Pick<UserData, 'jellyfin'>): boolean {
-  return !!lockOf(userData, null);
-}
-
-export function lockTag(
-  userData: Pick<UserData, 'jellyfin'>,
-  persona: JellyfinPersona | null
-): string {
-  const lock = lockOf(userData, persona);
-  return lock ? getSimpleTextHash(lock).slice(0, 12) : '';
+export function lockTag(profile: Profile): string {
+  return profile.lock ? getSimpleTextHash(profile.lock).slice(0, 12) : '';
 }
 
 /** Identifies a sign-in address in a token without carrying it. */
@@ -401,25 +278,25 @@ export function addressTag(address: string): string {
   return getSimpleTextHash(`jellyfin-address:${address}`).slice(0, 12);
 }
 
-/** The claim a primary user's PIN-only session on its own address carries. */
+/** The claim an owner's PIN-only session on its own address carries. */
 export function pinOnlyClaim(
-  userData: Pick<UserData, 'jellyfin'>,
+  userData: Pick<UserData, 'profiles'>,
   pin: string
 ): PinOnlyClaim | null {
-  const address = userData.jellyfin?.primary?.address;
+  const { address } = ownerOf(userData);
   return address ? { a: addressTag(address), l: pin.length } : null;
 }
 
 /**
- * Whether a primary-user session that began with its PIN alone still stands:
+ * Whether an owner's session that began with its PIN alone still stands:
  * PIN-only sign-in is still on, the PIN is still long enough, and the address
- * it was opened on is still the primary user's.
+ * it was opened on is still the owner's.
  */
 export function pinOnlyHolds(
-  userData: Pick<UserData, 'jellyfin'>,
+  userData: Pick<UserData, 'profiles'>,
   claim: PinOnlyClaim
 ): boolean {
-  const address = userData.jellyfin?.primary?.address;
+  const { address } = ownerOf(userData);
   return (
     appConfig.jellyfin.pinSignIn &&
     typeof claim.l === 'number' &&
@@ -427,6 +304,26 @@ export function pinOnlyHolds(
     !!address &&
     claim.a === addressTag(address)
   );
+}
+
+/**
+ * Whether the caller may act for every profile, as the owner does. An owner
+ * who signed in with its PIN alone acts for itself only.
+ */
+export function actsForAll(
+  ctx: Pick<JellyfinRequestContext, 'profile' | 'pinOnly'>
+): boolean {
+  return isOwner(ctx.profile) && !ctx.pinOnly;
+}
+
+/** The profile a sign-in address names, or null when it is gone. */
+export function addressProfile(
+  userData: UserData,
+  named: string
+): Profile | null {
+  return named === PRIMARY_ADDRESS_USER
+    ? ownerOf(userData)
+    : profileById(userData, named);
 }
 
 /** Sent when the credential was right but a PIN is missing or wrong, so a client can ask for it. */
@@ -450,14 +347,14 @@ export async function spendPinAttempt(
   key: string,
   limit: PinLimit,
   /** Who the attempt was for; null on an address nobody has. */
-  who: { uuid: string; persona: JellyfinPersona | null } | null
+  who: { uuid: string; profile: Profile } | null
 ): Promise<boolean> {
   const hits = await limiter.spend(key);
   if (hits <= limiter.max) return true;
   const fields = who
     ? {
         uuid: who.uuid,
-        userId: personaUserId(who.uuid, who.persona?.id ?? ''),
+        userId: profileUserId(who.uuid, who.profile.id),
         limit,
       }
     : { limit };
@@ -466,29 +363,25 @@ export async function spendPinAttempt(
   return false;
 }
 
-/**
- * Whether `pin` opens the user, a persona or the account for `null`. Past the
- * attempt limit even the right PIN is refused for a while.
- */
+/** Past the attempt limit even the right PIN is refused for a while. */
 export async function userUnlocks(
   uuid: string,
-  userData: Pick<UserData, 'jellyfin'>,
-  persona: JellyfinPersona | null,
+  profile: Profile,
   pin: string
 ): Promise<boolean> {
-  const lock = lockOf(userData, persona);
+  const lock = profile.lock;
   if (!lock) return true;
   // No PIN at all is a prompt, not a guess.
   if (!pin) return false;
-  const key = `${uuid}:${persona?.id ?? ''}`;
+  const key = `${uuid}:${profile.id}`;
   if (
     !(await spendPinAttempt(pinAttempts, key, 'password_user', {
       uuid,
-      persona,
+      profile,
     }))
   )
     return false;
-  if (PERSONA_PIN_PATTERN.test(pin) && (await verifyHash(pin, lock))) {
+  if (PROFILE_PIN_PATTERN.test(pin) && (await verifyHash(pin, lock))) {
     await pinAttempts.reset(key);
     return true;
   }
@@ -610,14 +503,12 @@ function urlUserId(req: Request): string | undefined {
   return raw ? raw.replace(/-/g, '').toLowerCase() : undefined;
 }
 
-/** Null for the primary user, undefined when the id is nobody's. */
 function userForId(
   uuid: string,
   userData: UserData,
   userId: string
-): JellyfinPersona | null | undefined {
-  if (userId === personaUserId(uuid, '')) return null;
-  return personasOf(userData).find((p) => personaUserId(uuid, p.id) === userId);
+): Profile | undefined {
+  return profilesOf(userData).find((p) => profileUserId(uuid, p.id) === userId);
 }
 
 interface ApiKeyClaim {
@@ -642,43 +533,46 @@ async function buildContext(
   encryptedPassword: string,
   token: string | undefined,
   client: ClientInfo,
-  personaKey: string,
+  profileId: string,
   keyClaim?: ApiKeyClaim,
   /** The token's PIN tag; absent when the context is not built from a token. */
   lockClaim?: string,
-  /** The token's PIN-only claim, on a primary-user session. */
+  /** The token's PIN-only claim, on an owner's session. */
   pinOnly?: PinOnlyClaim
 ): Promise<JellyfinRequestContext | typeof UNKNOWN_USER | null> {
-  const entry = await resolveConfigEntry(uuid, encryptedPassword);
-  if (!entry) return null;
-  if (await configBlocked(uuid, entry.userData)) {
+  const loaded = await loadedConfig(uuid, encryptedPassword);
+  if (!loaded) return null;
+  const fields = { encryptedPassword, ip: req.userIp };
+  const base = await loaded.resolve();
+  if (await configBlocked(uuid, base.userData)) {
     logger.debug({ uuid }, 'jellyfin request refused: configuration blocked');
     return null;
   }
-  let userData: UserData = { ...entry.userData, ip: req.userIp };
-  const baseUserData = userData;
+  const userData: UserData = { ...base.userData, ...fields };
 
   let apiKey: JellyfinApiKey | null = null;
-  let persona: JellyfinPersona | null;
+  let profile: Profile;
   if (keyClaim) {
     apiKey =
       userData.jellyfin?.apiKeys?.find((k) => k.id === keyClaim.id) ?? null;
     if (!apiKey) return null;
     const named = keyClaim.userId
       ? userForId(uuid, userData, keyClaim.userId)
-      : null;
-    // A key goes to a tool, not a person, so it must not open a PIN.
-    if (named === undefined || personaLocked(named)) return UNKNOWN_USER;
-    persona = named;
+      : ownerOf(userData);
+    // A key goes to a tool, not a person, so it must not open a PIN. It acts
+    // as the owner, whose configuration it already holds.
+    if (!named || (!isOwner(named) && named.lock)) return UNKNOWN_USER;
+    profile = named;
   } else {
-    // A token naming a persona that no longer exists is no longer valid.
-    persona = personaKey ? personaById(userData, personaKey) : null;
-    if (personaKey && !persona) return null;
-    if (lockClaim !== undefined && lockClaim !== lockTag(userData, persona))
+    // A token naming a profile that no longer exists is no longer valid.
+    const found = profileById(userData, profileId);
+    if (!found) return null;
+    if (lockClaim !== undefined && lockClaim !== lockTag(found)) return null;
+    profile = found;
+    if (pinOnly && (!isOwner(found) || !pinOnlyHolds(userData, pinOnly)))
       return null;
-    if (pinOnly && (persona || !pinOnlyHolds(userData, pinOnly))) return null;
   }
-  const primaryVariants = userData.jellyfin?.primary?.variants ?? [];
+  const ownerVariants = ownerOf(userData).variants ?? [];
   const request = buildVariantRequestContext(req, 'jellyfin');
   const variantContext = {
     ...request,
@@ -686,49 +580,39 @@ async function buildContext(
   };
   // Tokenless contexts also serve the configuration page's own requests.
   if (token) void recordClientAgent(uuid, variantContext.userAgent, 'jellyfin');
-  const configFor = async (selected: string[]): Promise<UserData> => {
+  const configFor = async (selected: string[]) => {
     try {
-      // Activation sets `healthResults` on its argument.
-      const { userData: activated, applied } = await activateVariants(
-        { ...entry.stored },
-        selected,
-        variantContext
-      );
-      const data = applied.length
-        ? await syncAndValidate(activated)
-        : { ...baseUserData, healthResults: activated.healthResults };
-      return { ...data, ip: req.userIp };
+      return await loaded.forRequest(selected, variantContext, fields);
     } catch (error) {
       logger.warn(
         {
           uuid,
-          persona: persona?.id,
+          profile: profile.id,
           variants: selected,
           err: error instanceof Error ? error.message : String(error),
         },
         'variant activation failed for jellyfin request'
       );
-      return baseUserData;
+      return { userData, setupKey: base.setupKey };
     }
   };
-  userData = await configFor(
-    persona ? (persona.variants ?? []) : primaryVariants
-  );
+  const config = await configFor(profile.variants ?? []);
 
   const serverIdValue = instanceServerId();
   const baseUrl = `${requestOrigin(req)}${req.baseUrl}`.replace(/\/$/, '');
   let engine: Promise<AIOStreams> | null = null;
-  let primaryEngine: Promise<AIOStreams> | null = null;
+  let ownerEngine: Promise<AIOStreams> | null = null;
   let scope: string | null = null;
   let views: Promise<ViewEntry[]> | null = null;
   let leafEvidence: Promise<LeafEvidence> | null = null;
-  const finalUserData = userData;
-  const engineOf = (data: UserData) =>
-    new AIOStreams(data, {
+  const finalUserData = config.userData;
+  const engineOf = ({ userData, setupKey }: typeof config) =>
+    new AIOStreams(userData, {
       skipFailedAddons: true,
       path: 'jellyfin',
+      setupKey,
     }).initialise();
-  const getEngine = () => (engine ??= engineOf(finalUserData));
+  const getEngine = () => (engine ??= engineOf(config));
   const getViews = () =>
     (views ??= getEngine().then((e) => listViews(e, finalUserData)));
   const getLeafEvidence = () =>
@@ -737,19 +621,19 @@ async function buildContext(
       guess: (entry: { id: string; type: string }) =>
         guessLeaf(entry, (type, id) => engine.canGetMeta(type, id)),
     })));
-  const getPrimaryEngine = () => {
-    if (!persona) return getEngine();
-    return (primaryEngine ??= configFor(primaryVariants).then(engineOf));
+  const getOwnerEngine = () => {
+    if (isOwner(profile)) return getEngine();
+    return (ownerEngine ??= configFor(ownerVariants).then(engineOf));
   };
-  const userId = personaUserId(uuid, persona?.id ?? '');
-  const watch = watchScopeOf(uuid, persona);
+  const userId = profileUserId(uuid, profile.id);
+  const watch = watchScopeOf(uuid, profile);
   return {
     uuid,
     encryptedPassword,
     userData: finalUserData,
     userId,
-    persona,
-    pinOnly: !keyClaim && !persona && pinOnly ? pinOnly : null,
+    profile,
+    pinOnly: !keyClaim && isOwner(profile) && pinOnly ? pinOnly : null,
     apiKey,
     watch,
     serverId: serverIdValue,
@@ -760,8 +644,8 @@ async function buildContext(
         u: uuid,
         p: encryptedPassword,
         d: client.deviceId,
-        k: persona?.id,
-        l: lockTag(baseUserData, persona) || undefined,
+        k: profile.id || undefined,
+        l: lockTag(profile) || undefined,
       }),
     client,
     build: {
@@ -772,11 +656,11 @@ async function buildContext(
       markUnaired: finalUserData.jellyfin?.markUnaired ?? false,
     },
     engine: getEngine,
-    primaryEngine: getPrimaryEngine,
+    ownerEngine: getOwnerEngine,
     metas: new Map(),
     views: getViews,
     leafEvidence: getLeafEvidence,
-    scope: () => (scope ??= memoScope(finalUserData, entry.updatedAt)),
+    scope: () => (scope ??= memoScope(finalUserData, loaded.version)),
   };
 }
 
@@ -823,7 +707,7 @@ export const jellyfinContext: RequestHandler = async (req, res, next) => {
         : {
             uuid: '',
             encryptedPassword: '',
-            persona: PRIMARY_ADDRESS_USER,
+            profile: PRIMARY_ADDRESS_USER,
             address,
             unknown: true,
           };
@@ -949,13 +833,13 @@ export function jfOptional(
 
 /**
  * Builds a context from stored credentials, for routes with no Jellyfin token.
- * The account unless a persona is named; null when that persona is gone.
+ * The owner unless a profile is named; null when that profile is gone.
  */
 export async function contextFromCredentials(
   req: Request,
   uuid: string,
   encryptedPassword: string,
-  personaKey = ''
+  profileId = ''
 ): Promise<JellyfinRequestContext | null> {
   const ctx = await buildContext(
     req,
@@ -968,7 +852,7 @@ export async function contextFromCredentials(
       deviceId: 'unknown',
       version: '0',
     },
-    personaKey
+    profileId
   );
   return ctx === UNKNOWN_USER ? null : ctx;
 }

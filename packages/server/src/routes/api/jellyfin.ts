@@ -7,6 +7,8 @@ import {
   createLogger,
   encryptString,
   mintToken,
+  ownerOf,
+  profileById,
   quickConnectAuthorize,
   quickConnectByCode,
   UserRepository,
@@ -16,7 +18,6 @@ import { attachSession } from '../../middlewares/auth.js';
 import { resolveConfigCredentials } from '../../utils/basic-auth.js';
 import { createResponse } from '../../utils/responses.js';
 import {
-  accountLocked,
   configBlocked,
   resolveConfig,
   userUnlocks,
@@ -36,8 +37,8 @@ const codeField = z
 
 const approveBody = z.object({
   code: codeField,
-  /** Which of the configuration's personas the device signs in as. */
-  persona: z
+  /** Which of the configuration's profiles the device signs in as; absent is the owner. */
+  profile: z
     .string()
     .regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)
     .optional(),
@@ -110,51 +111,26 @@ router.post('/quickconnect/approve', async (req, res, next) => {
       next(blockedError(creds.uuid, 'quick-connect-approve'));
       return;
     }
-    if (!parsed.data.persona && config) {
-      if (
-        !(await userUnlocks(creds.uuid, config, null, parsed.data.pin ?? ''))
-      ) {
-        next(
-          new APIError(
-            constants.ErrorCode.UNAUTHORIZED,
-            undefined,
-            'Wrong PIN for this user'
-          )
-        );
-        return;
-      }
-    }
-    if (parsed.data.persona) {
-      const persona = config?.jellyfin?.personas?.find(
-        (p) => p.id === parsed.data.persona
+    const profile = config && profileById(config, parsed.data.profile ?? '');
+    if (!profile) {
+      next(
+        new APIError(
+          constants.ErrorCode.BAD_REQUEST,
+          undefined,
+          'Unknown profile'
+        )
       );
-      if (!persona) {
-        next(
-          new APIError(
-            constants.ErrorCode.BAD_REQUEST,
-            undefined,
-            'Unknown persona'
-          )
-        );
-        return;
-      }
-      if (
-        !(await userUnlocks(
-          creds.uuid,
-          config!,
-          persona,
-          parsed.data.pin ?? ''
-        ))
-      ) {
-        next(
-          new APIError(
-            constants.ErrorCode.UNAUTHORIZED,
-            undefined,
-            'Wrong PIN for this user'
-          )
-        );
-        return;
-      }
+      return;
+    }
+    if (!(await userUnlocks(creds.uuid, profile, parsed.data.pin ?? ''))) {
+      next(
+        new APIError(
+          constants.ErrorCode.UNAUTHORIZED,
+          undefined,
+          'Wrong PIN for this profile'
+        )
+      );
+      return;
     }
     const enc = encryptString(creds.password);
     if (!enc.success || !enc.data) {
@@ -164,7 +140,7 @@ router.post('/quickconnect/approve', async (req, res, next) => {
     const entry = await quickConnectAuthorize(parsed.data.code, {
       uuid: creds.uuid,
       encryptedPassword: enc.data,
-      persona: parsed.data.persona,
+      profile: parsed.data.profile,
     });
     if (!entry) {
       res.status(404).json(
@@ -178,7 +154,7 @@ router.post('/quickconnect/approve', async (req, res, next) => {
     logger.info(
       {
         uuid: creds.uuid,
-        persona: parsed.data.persona,
+        profile: parsed.data.profile,
         device: entry.deviceName,
         app: entry.appName,
       },
@@ -405,7 +381,8 @@ router.post('/web/token', async (req, res, next) => {
       next(blockedError(creds.uuid, 'web-token'));
       return;
     }
-    if (accountLocked(userData)) {
+    const owner = ownerOf(userData);
+    if (owner.lock) {
       const pin = String(
         (req.body as { pin?: unknown } | undefined)?.pin ?? ''
       );
@@ -416,8 +393,8 @@ router.post('/web/token', async (req, res, next) => {
             success: true,
             data: {
               needsPin: true,
-              User: userDto(creds.uuid, userData, null),
-              avatar: userData.jellyfin?.primary?.avatar ?? null,
+              User: userDto(creds.uuid, userData, owner),
+              avatar: owner.avatar ?? null,
               branding: {
                 name: userData.addonName ?? null,
                 logo: userData.addonLogo ?? null,
@@ -427,12 +404,12 @@ router.post('/web/token', async (req, res, next) => {
         );
         return;
       }
-      if (!(await userUnlocks(creds.uuid, userData, null, pin))) {
+      if (!(await userUnlocks(creds.uuid, owner, pin))) {
         next(
           new APIError(
             constants.ErrorCode.UNAUTHORIZED,
             undefined,
-            'Wrong PIN for this user'
+            'Wrong PIN for this profile'
           )
         );
         return;
@@ -446,7 +423,7 @@ router.post('/web/token', async (req, res, next) => {
           creds.uuid,
           enc.data,
           userData,
-          null
+          owner
         ),
       })
     );

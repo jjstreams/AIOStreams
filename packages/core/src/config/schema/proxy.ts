@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { forcedPort, positiveInt, urlString } from './helpers.js';
+import { byteSize, positiveInt, urlString } from './helpers.js';
 import type { RuntimeConfigSection } from '../types.js';
 
-const nullableString = z.string().nullable();
-const nullableUrl = z.union([urlString, z.null()]);
+const MB = 1000 * 1000;
+const GB = 1000 * MB;
 
 /**
  * List of serviceIds that should be proxied. Accepts an array or a
@@ -83,7 +83,7 @@ export const proxySchema = {
       secret: false,
     },
     id: {
-      schema: nullableString,
+      schema: z.string().nullable(),
       default: null,
       label: 'Default proxy ID',
       description: 'Default proxy service identifier.',
@@ -92,7 +92,7 @@ export const proxySchema = {
       secret: false,
     },
     url: {
-      schema: nullableUrl,
+      schema: urlString.nullable(),
       default: null,
       label: 'Default proxy URL',
       description: 'Default proxy URL.',
@@ -101,7 +101,7 @@ export const proxySchema = {
       secret: false,
     },
     publicUrl: {
-      schema: nullableUrl,
+      schema: urlString.nullable(),
       default: null,
       label: 'Default proxy public URL',
       description:
@@ -111,7 +111,7 @@ export const proxySchema = {
       secret: false,
     },
     credentials: {
-      schema: nullableString,
+      schema: z.string().nullable(),
       default: null,
       label: 'Default proxy credentials',
       description: 'Credentials for the default proxy.',
@@ -120,7 +120,7 @@ export const proxySchema = {
       secret: true,
     },
     publicIp: {
-      schema: nullableString,
+      schema: z.string().nullable(),
       default: null,
       label: 'Default proxy public IP',
       description: 'Public IP of the default proxy.',
@@ -150,7 +150,7 @@ export const proxySchema = {
       secret: false,
     },
     id: {
-      schema: nullableString,
+      schema: z.string().nullable(),
       default: null,
       label: 'Force proxy ID',
       description: 'Override user choice of proxy service identifier.',
@@ -159,7 +159,7 @@ export const proxySchema = {
       secret: false,
     },
     url: {
-      schema: nullableUrl,
+      schema: urlString.nullable(),
       default: null,
       label: 'Force proxy URL',
       description: 'Override user choice of proxy URL.',
@@ -168,7 +168,7 @@ export const proxySchema = {
       secret: false,
     },
     publicUrl: {
-      schema: nullableUrl,
+      schema: urlString.nullable(),
       default: null,
       label: 'Force proxy public URL',
       description: 'Override user choice of proxy public URL.',
@@ -177,7 +177,7 @@ export const proxySchema = {
       secret: false,
     },
     credentials: {
-      schema: nullableString,
+      schema: z.string().nullable(),
       default: null,
       label: 'Force proxy credentials',
       description: 'Override user choice of proxy credentials.',
@@ -186,7 +186,7 @@ export const proxySchema = {
       secret: true,
     },
     publicIp: {
-      schema: nullableString,
+      schema: z.string().nullable(),
       default: null,
       label: 'Force proxy public IP',
       description: 'Override user choice of proxy public IP.',
@@ -221,6 +221,28 @@ export const proxySchema = {
       label: 'Proxy IP cache TTL (s)',
       description: 'Cache TTL for resolved proxy IPs (seconds).',
       env: 'PROXY_IP_CACHE_TTL',
+      requiresRestart: false,
+      secret: false,
+    },
+  },
+  nzb: {
+    cacheBytes: {
+      schema: byteSize,
+      default: 64 * MB,
+      label: 'NZB cache size',
+      description:
+        "Memory for the `.nzb` files AIOStreams' proxy serves, so a service fetching one again costs the indexer no further grab.",
+      env: ['PROXY_NZB_CACHE_BYTES', 'BUILTIN_NZB_GRAB_CACHE_BYTES'],
+      requiresRestart: false,
+      secret: false,
+    },
+    diskCacheBytes: {
+      schema: byteSize,
+      default: 1 * GB,
+      label: 'NZB disk cache size',
+      description:
+        'Disk for the same, kept across restarts. **0** keeps nothing on disk.',
+      env: ['PROXY_NZB_DISK_CACHE_BYTES', 'BUILTIN_NZB_GRAB_DISK_CACHE_BYTES'],
       requiresRestart: false,
       secret: false,
     },

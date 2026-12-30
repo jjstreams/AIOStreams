@@ -14,6 +14,7 @@ import {
   type SharedMessage,
 } from '@aiostreams/core';
 import {
+  actsForAll,
   bodyField,
   jf,
   jfOptional,
@@ -54,7 +55,7 @@ export interface RemoteDevice {
   uuid: string;
   userId: string;
   /** Empty for the primary user. */
-  persona: string;
+  profile: string;
   client: ClientInfo;
   media: string[];
   commands: string[];
@@ -134,14 +135,12 @@ onClientOffline((key) => void went(key).catch(failed));
 onClientOnline((key) => void returned(key).catch(failed));
 
 /**
- * The primary user controls every user's devices, as an API key does, unless
+ * The owner controls every profile's devices, as an API key does, unless
  * it signed in with its PIN alone; then it controls only its own.
  */
 function controls(ctx: JellyfinRequestContext, d: RemoteDevice): boolean {
   if (d.uuid !== ctx.uuid.toLowerCase()) return false;
-  return (
-    !!ctx.apiKey || (!ctx.persona && !ctx.pinOnly) || d.userId === ctx.userId
-  );
+  return !!ctx.apiKey || actsForAll(ctx) || d.userId === ctx.userId;
 }
 
 /** Devices with a socket open that the caller may send commands to. */
@@ -192,7 +191,7 @@ async function register(
   const sent: RemoteDevice = {
     uuid,
     userId,
-    persona: ctx.persona?.id ?? '',
+    profile: ctx.profile.id,
     client,
     media: listOf(req, 'PlayableMediaTypes'),
     commands: listOf(req, 'SupportedCommands'),

@@ -8,7 +8,7 @@ import {
 } from '../utils/crypto.js';
 
 /**
- * How a primary-user session that began with its PIN alone was opened: a tag of
+ * How an owner's session that began with its PIN alone was opened: a tag of
  * the address it was opened on and the length of the PIN. A new address, a
  * longer minimum or PIN-only sign-in turned off ends such a session.
  */
@@ -21,13 +21,13 @@ export interface TokenPayload {
   u: string;
   p: string;
   d?: string;
-  /** Persona id; absent on tokens minted before personas existed. */
+  /** Profile id; absent on tokens minted before profiles existed. */
   k?: string;
   /** API key id; the token then acts for every user. */
   a?: string;
   /** Set on a user session that began with the configuration password. */
   o?: 1;
-  /** Set on a primary-user session that began with its PIN alone. */
+  /** Set on an owner's session that began with its PIN alone. */
   n?: PinOnlyClaim;
   /** Tags the PIN the user had when signed in, so changing it signs them out. */
   l?: string;
@@ -143,8 +143,8 @@ export interface QuickConnectEntry {
   dateAdded: string;
   uuid?: string;
   encryptedPassword?: string;
-  persona?: string;
-  /** Approved by a primary-user session that began with its PIN alone. */
+  profile?: string;
+  /** Approved by an owner's session that began with its PIN alone. */
   pinOnly?: PinOnlyClaim;
 }
 
@@ -195,7 +195,7 @@ export async function quickConnectAuthorize(
   credentials: {
     uuid: string;
     encryptedPassword: string;
-    persona?: string;
+    profile?: string;
     pinOnly?: PinOnlyClaim;
   }
 ): Promise<QuickConnectEntry | null> {

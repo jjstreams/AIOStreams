@@ -6,7 +6,7 @@ import type {
   XtreamClient,
   XtreamStream,
 } from './api.js';
-import { TieredStore, deltas, sums } from './store.js';
+import { TieredStore, deltas, searchWords, sums } from '../livetv/index.js';
 
 const logger = createLogger('xtream');
 
@@ -55,7 +55,7 @@ export function searchLineup(
   term: string,
   limit: number
 ): number[] {
-  const words = term.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = searchWords(term);
   const found: number[] = [];
   if (!words.length) return found;
   const count = channelCount(lineup);
@@ -418,6 +418,12 @@ export function lineupOf(client: XtreamClient): Promise<Lineup> {
  */
 export async function groupsOf(client: XtreamClient): Promise<string[]> {
   const key = keyOf(client);
+  const [known, loaded] = await Promise.all([
+    groupLists.peek(key),
+    catchups.peek(key),
+  ]);
+  // Both are stored along with the channels, which are slower to read.
+  if (known && loaded) return known[0];
   const lineup = await lineups.peek(key);
   if (lineup) return lineup[0].groups;
   const fetch = async () => {

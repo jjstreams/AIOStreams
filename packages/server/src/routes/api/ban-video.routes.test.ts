@@ -26,12 +26,17 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
   createStreamBan,
+  encodeQbittorrentCredential,
+  encodeQbittorrentStreamToken,
+  encodeTorrentStreamToken,
   encodeUsenetStreamToken,
   encryptString,
   initDb,
   initialiseConfig,
   liftStreamBan,
+  settingsStore,
   StreamSessionRepository,
+  type UserData,
 } from '@aiostreams/core';
 
 const VIDEO = 'https://example.test/ban/2h.mp4';
@@ -101,6 +106,44 @@ function usenetPath(owner: string, download = false) {
     owner,
   });
   return `/api/v1/usenet/stream/${token}/movie.mkv${download ? '?download' : ''}`;
+}
+
+const HASH = 'a'.repeat(40);
+const STATIC_FORBIDDEN = '/static/403.mp4';
+
+function engineUsenetPath(owner: string) {
+  return usenetPath(owner).replace('/usenet/', '/engine/');
+}
+
+function torrentPath(owner: string) {
+  const token = encodeTorrentStreamToken({
+    hash: HASH,
+    fileIndex: 0,
+    filename: 'movie.mkv',
+    owner,
+  });
+  return `/api/v1/engine/stream/${token}/movie.mkv`;
+}
+
+function qbittorrentPath(owner: string, uuid?: string) {
+  const credential = encodeQbittorrentCredential(
+    { url: 'http://127.0.0.1:9', username: 'admin', password: 'secret' },
+    {
+      uuid,
+      proxy: { enabled: true, id: 'builtin', credentials: `${owner}:secret` },
+    } as unknown as UserData
+  );
+  return qbittorrentPathOf(credential);
+}
+
+function qbittorrentPathOf(credential: string) {
+  const token = encodeQbittorrentStreamToken({
+    credential,
+    hash: HASH,
+    fileIndex: 0,
+    filename: 'movie.mkv',
+  });
+  return `/api/v1/engine/stream/${token}/movie.mkv`;
 }
 
 async function request(path: string, method = 'GET') {
@@ -239,5 +282,94 @@ describe('the usenet engine under a video ban', () => {
     expect(res.status).toBe(302);
     expect(res.location).not.toBe(VIDEO);
     expect((await request(usenetPath('viewer', true))).status).not.toBe(302);
+  });
+});
+
+const ENGINE_PATHS = [
+  ['usenet', engineUsenetPath],
+  ['torrent', torrentPath],
+  ['qBittorrent', qbittorrentPath],
+] as const;
+
+describe.each([false, true])('the engine route, hand-off %s', (handOff) => {
+  beforeAll(async () => {
+    process.env.ENGINE_HAND_OFF = String(handOff);
+    await settingsStore.reload();
+  });
+  afterAll(async () => {
+    delete process.env.ENGINE_HAND_OFF;
+    await settingsStore.reload();
+  });
+
+  it.each(ENGINE_PATHS)(
+    'sends a video-banned %s stream to the video, played, probed or downloaded',
+    async (_kind, pathFor) => {
+      await videoBan('enginevideo');
+      const path = pathFor('enginevideo');
+      for (const [url, method] of [
+        [path, 'GET'],
+        [path, 'HEAD'],
+        [`${path}?download`, 'GET'],
+      ]) {
+        expect(await request(url, method)).toEqual({
+          status: 302,
+          location: VIDEO,
+        });
+      }
+    }
+  );
+
+  it.each(ENGINE_PATHS.slice(1))(
+    'refuses a plainly banned %s stream',
+    async (_kind, pathFor) => {
+      await createStreamBan({
+        scope: 'user',
+        username: 'engineblocked',
+        reason: 'blocked',
+      });
+      const path = pathFor('engineblocked');
+      expect(await request(path)).toEqual({
+        status: 302,
+        location: STATIC_FORBIDDEN,
+      });
+      expect((await request(`${path}?download`)).status).toBe(403);
+    }
+  );
+
+  it.each(ENGINE_PATHS)(
+    'leaves an unbanned %s stream to the usual errors',
+    async (_kind, pathFor) => {
+      const res = await request(pathFor('viewer'));
+      expect(res.status).toBe(302);
+      expect(res.location).not.toBe(VIDEO);
+      expect(res.location).not.toBe(STATIC_FORBIDDEN);
+    }
+  );
+
+  it('refuses a qBittorrent stream when its configuration is banned', async () => {
+    const uuid = randomUUID();
+    const path = qbittorrentPath('viewer', uuid.toUpperCase());
+    const { id } = await createStreamBan({
+      scope: 'user',
+      username: uuid,
+      reason: 'blocked',
+    });
+    expect((await request(path)).location).toBe(STATIC_FORBIDDEN);
+    await liftStreamBan(id);
+    await videoBan(uuid);
+    expect((await request(path)).location).toBe(VIDEO);
+  });
+
+  it('refuses a qBittorrent stream whose credential names nobody', async () => {
+    const credential = Buffer.from(
+      JSON.stringify({
+        url: 'http://127.0.0.1:9',
+        username: 'admin',
+        password: 'secret',
+      })
+    ).toString('base64url');
+    expect((await request(qbittorrentPathOf(credential))).location).toBe(
+      STATIC_FORBIDDEN
+    );
   });
 });

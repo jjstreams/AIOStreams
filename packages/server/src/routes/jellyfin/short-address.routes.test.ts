@@ -27,7 +27,7 @@ import { rm } from 'node:fs/promises';
 import {
   initDb,
   initialiseConfig,
-  personaUserId,
+  profileUserId,
   UserRepository,
   type UserData,
 } from '@aiostreams/core';
@@ -67,24 +67,23 @@ function configWith(owner: string, guest: string): UserData {
     presets: [],
     formatter: { id: 'gdrive' },
     sortCriteria: { global: [] },
-    jellyfin: {
-      primary: {
+    profiles: [
+      {
+        id: '',
         name: 'Owner',
         lock: OWNER_PIN,
         address: owner,
         avatar: 'https://example.com/owner.png',
       },
-      personas: [
-        {
-          id: 'guest',
-          name: 'Guest',
-          history: 'own',
-          hidden: true,
-          address: guest,
-          lock: GUEST_PIN,
-        },
-      ],
-    },
+      {
+        id: 'guest',
+        name: 'Guest',
+        history: 'own',
+        hidden: true,
+        address: guest,
+        lock: GUEST_PIN,
+      },
+    ],
   } as unknown as UserData;
 }
 
@@ -154,13 +153,13 @@ describe('a 4-character address', () => {
     const account = await newAccount();
     const res = await signIn(account.owner, OWNER_PIN);
     expect(res.status).toBe(200);
-    expect(res.body.User.Id).toBe(personaUserId(account.uuid, ''));
+    expect(res.body.User.Id).toBe(profileUserId(account.uuid, ''));
     const upper = await call(
       `/jellyfin/P/${account.guest.toUpperCase()}/Users/AuthenticateByName`,
       { body: { Username: '', Pw: GUEST_PIN }, ip: newIp() }
     );
     expect(upper.status).toBe(200);
-    expect(upper.body.User.Id).toBe(personaUserId(account.uuid, 'guest'));
+    expect(upper.body.User.Id).toBe(profileUserId(account.uuid, 'guest'));
   });
 
   it('takes the name it lists, and the user’s own name', async () => {
@@ -219,8 +218,8 @@ describe('an address nobody has', () => {
       expect(real.body[0].Name).toBe(code);
       expect(real.body[0].PrimaryImageTag).toBeUndefined();
       expect([
-        personaUserId(account.uuid, ''),
-        personaUserId(account.uuid, 'guest'),
+        profileUserId(account.uuid, ''),
+        profileUserId(account.uuid, 'guest'),
       ]).not.toContain(real.body[0].Id);
       expect(Object.keys(fake.body[0]).sort()).toEqual(
         Object.keys(real.body[0]).sort()
@@ -371,7 +370,7 @@ describe('constant work on a refusal', () => {
       const owner = newCode();
       const guest = newCode();
       const config = configWith(owner, guest);
-      delete config.jellyfin!.personas![0].lock;
+      delete config.profiles![1].lock;
       await UserRepository.createUser(config, PASSWORD);
       const ip = newIp();
       const real: number[] = [];
@@ -412,7 +411,7 @@ describe('constant work on a refusal', () => {
   it('answers the avatar route alike, without looking the user up', async () => {
     const account = await newAccount();
     const nobody = unknown();
-    const id = personaUserId(account.uuid, '');
+    const id = profileUserId(account.uuid, '');
     const real: number[] = [];
     const fake: number[] = [];
     for (let i = 0; i < 9; i++) {

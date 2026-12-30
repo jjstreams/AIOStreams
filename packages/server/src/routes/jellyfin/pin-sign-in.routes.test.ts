@@ -26,7 +26,7 @@ import { rm } from 'node:fs/promises';
 import {
   initDb,
   initialiseConfig,
-  personaUserId,
+  profileUserId,
   quickConnectInitiate,
   settingsStore,
   UserRepository,
@@ -73,20 +73,18 @@ function configWith(owner: { address?: string }, kidLock?: string): UserData {
     presets: [],
     formatter: { id: 'gdrive' },
     sortCriteria: { global: [] },
-    jellyfin: {
-      primary: { name: 'Owner', lock: OWNER_PIN, ...owner },
-      personas: [
-        { id: 'kid', name: 'Kid', history: 'own', lock: kidLock },
-        {
-          id: 'guest',
-          name: 'Guest',
-          history: 'own',
-          hidden: true,
-          address: newCode('g'),
-          lock: GUEST_PIN,
-        },
-      ],
-    },
+    profiles: [
+      { id: '', name: 'Owner', lock: OWNER_PIN, ...owner },
+      { id: 'kid', name: 'Kid', history: 'own', lock: kidLock },
+      {
+        id: 'guest',
+        name: 'Guest',
+        history: 'own',
+        hidden: true,
+        address: newCode('g'),
+        lock: GUEST_PIN,
+      },
+    ],
   } as unknown as UserData;
 }
 
@@ -175,7 +173,7 @@ describe('PIN-only sign-in on a personal address', () => {
     const account = await newAccount();
     const res = await signIn(account.address, OWNER_PIN);
     expect(res.status).toBe(200);
-    expect(res.body.User.Id).toBe(personaUserId(account.uuid, ''));
+    expect(res.body.User.Id).toBe(profileUserId(account.uuid, ''));
     expect(res.body.AccessToken).toBeTruthy();
   });
 
@@ -242,10 +240,10 @@ describe('a PIN-only primary session', () => {
     const activity = await call('/jellyfin/AIOStreams/Activity', { token });
     expect(activity.status).toBe(200);
     expect(activity.body.users.map((u: any) => u.user.Id)).toEqual([
-      personaUserId(account.uuid, ''),
+      profileUserId(account.uuid, ''),
     ]);
     expect(activity.body.sessions).toEqual([]);
-    const kid = personaUserId(account.uuid, 'kid');
+    const kid = profileUserId(account.uuid, 'kid');
     const history = await call(`/jellyfin/AIOStreams/History?userId=${kid}`, {
       token,
     });
@@ -262,7 +260,7 @@ describe('a PIN-only primary session', () => {
     const token = await passwordSession(account);
     const activity = await call('/jellyfin/AIOStreams/Activity', { token });
     expect(activity.body.users).toHaveLength(3);
-    const kid = personaUserId(account.uuid, 'kid');
+    const kid = profileUserId(account.uuid, 'kid');
     const history = await call(`/jellyfin/AIOStreams/History?userId=${kid}`, {
       token,
     });
@@ -271,11 +269,11 @@ describe('a PIN-only primary session', () => {
 
   it('cannot read a hidden user', async () => {
     const { account, token } = await pinOnlySession();
-    const guest = personaUserId(account.uuid, 'guest');
+    const guest = profileUserId(account.uuid, 'guest');
     const res = await call(`/jellyfin/Users/${guest}`, { token });
     expect(res.status).toBe(200);
     // Falls back to the caller, as for any user asking for someone it cannot see.
-    expect(res.body.Id).toBe(personaUserId(account.uuid, ''));
+    expect(res.body.Id).toBe(profileUserId(account.uuid, ''));
   });
 
   it('ends when the address is renewed', async () => {
@@ -326,7 +324,7 @@ describe('a PIN-only primary session', () => {
     });
     expect(device.status).toBe(200);
     const deviceToken = device.body.AccessToken as string;
-    const kid = personaUserId(account.uuid, 'kid');
+    const kid = profileUserId(account.uuid, 'kid');
     expect(
       (
         await call(`/jellyfin/AIOStreams/History?userId=${kid}`, {
@@ -345,7 +343,7 @@ describe('Quick Connect for a removed user', () => {
   it('refuses instead of signing the device in as the primary user', async () => {
     const account = await newAccount();
     const guestSignIn = await signIn(
-      account.config.jellyfin!.personas![1].address!,
+      account.config.profiles![2].address!,
       GUEST_PIN
     );
     expect(guestSignIn.status).toBe(200);
@@ -361,9 +359,7 @@ describe('Quick Connect for a removed user', () => {
     );
     expect(approved.body).toBe(true);
     const without = configWith({ address: account.address });
-    without.jellyfin!.personas = without.jellyfin!.personas!.filter(
-      (p) => p.id !== 'guest'
-    );
+    without.profiles = without.profiles!.filter((p) => p.id !== 'guest');
     await saveConfig(account, without);
     const device = await call('/jellyfin/Users/AuthenticateWithQuickConnect', {
       body: { Secret: pending.secret },
@@ -391,7 +387,7 @@ describe('switching users without having proved the password', () => {
   function switchTo(account: Account, token: string, pin: string) {
     return call('/jellyfin/AIOStreams/Token', {
       token,
-      body: { UserId: personaUserId(account.uuid, 'kid'), Pw: pin },
+      body: { UserId: profileUserId(account.uuid, 'kid'), Pw: pin },
     });
   }
 
@@ -400,7 +396,7 @@ describe('switching users without having proved the password', () => {
     const token = await pinOnlySession(account);
     const kid = await switchTo(account, token, KID_PIN);
     expect(kid.status).toBe(200);
-    expect(kid.body.User.Id).toBe(personaUserId(account.uuid, 'kid'));
+    expect(kid.body.User.Id).toBe(profileUserId(account.uuid, 'kid'));
     for (let i = 0; i < 5; i++)
       expect((await switchTo(account, token, '0000')).status).toBe(401);
     // The PIN-only windows are spent: the right PIN no longer opens it.

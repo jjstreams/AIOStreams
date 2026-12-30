@@ -16,6 +16,7 @@
  */
 
 import { decodeEntities } from '../../../utils/entities.js';
+import { nextTurn, turnSpent } from '../../../utils/turns.js';
 
 /** Raised for a body that is not a Newznab/Torznab document. */
 export class NabScanError extends Error {
@@ -46,19 +47,13 @@ const RESPONSE_TAGS = [
   '<response',
 ] as const;
 
-const DEFAULT_SLICE_MS = 8;
 /** Items parsed between clock reads; the check itself is not free. */
 const ITEMS_PER_CLOCK_CHECK = 32;
 const CAPS_AVAILABLE = 'yes';
 
 /** Element names whose text a profile can ask for. */
 export type NabTextField =
-  | 'title'
-  | 'guid'
-  | 'comments'
-  | 'pubDate'
-  | 'size'
-  | 'type';
+  'title' | 'guid' | 'comments' | 'pubDate' | 'size' | 'type';
 /** Indexer-name elements Prowlarr and Jackett add to each item. */
 export type NabIndexerField = 'prowlarrindexer' | 'jackettindexer';
 export type NabAttrType = 'string' | 'number';
@@ -123,18 +118,22 @@ export interface NabSearchFunction {
   supportedParams: string[];
 }
 
+export interface NabCapsCategory {
+  id: number;
+  subcats: number[];
+}
+
 export interface NabCapsDocument {
   kind: 'caps';
   server: { title?: string };
   limits?: { default?: number; max?: number };
   searching: Record<string, NabSearchFunction>;
+  categories: NabCapsCategory[];
 }
 
 export interface NabScanOptions {
   /** Stop after this many items. */
   maxItems?: number;
-  /** Yield to the event loop once a slice has run this long. */
-  sliceMs?: number;
 }
 
 /** An element's name and the offsets around its tag. */
@@ -189,8 +188,7 @@ export class NabScanner {
 
   /**
    * Scan a search response, or the `<error>` document an indexer returns in
-   * its place. Yields to the event loop between slices, so a feed of any size
-   * never holds the loop for more than `sliceMs` at a time.
+   * its place.
    */
   async scanSearch(
     profile: NabScanProfile,
@@ -204,7 +202,6 @@ export class NabScanner {
     }
 
     const maxItems = options.maxItems ?? Number.POSITIVE_INFINITY;
-    const sliceMs = options.sliceMs ?? DEFAULT_SLICE_MS;
 
     let pos = this.findItemOpen(root.contentStart);
     let { offset, total } = this.readResponseHeader(
@@ -216,7 +213,6 @@ export class NabScanner {
     let skipped = 0;
     let truncated = false;
     let tail = root.contentStart;
-    let sliceStart = performance.now();
     let sinceCheck = 0;
 
     while (pos !== -1) {
@@ -240,10 +236,7 @@ export class NabScanner {
       }
       if (++sinceCheck === ITEMS_PER_CLOCK_CHECK) {
         sinceCheck = 0;
-        if (performance.now() - sliceStart >= sliceMs) {
-          await this.yield();
-          sliceStart = performance.now();
-        }
+        if (turnSpent()) await nextTurn();
       }
     }
 
@@ -267,7 +260,12 @@ export class NabScanner {
       throw new NabScanError(`unexpected root element <${root.name}>`);
     }
 
-    const caps: NabCapsDocument = { kind: 'caps', server: {}, searching: {} };
+    const caps: NabCapsDocument = {
+      kind: 'caps',
+      server: {},
+      searching: {},
+      categories: [],
+    };
     let pos = root.contentStart;
 
     while (pos < end) {
@@ -303,8 +301,10 @@ export class NabScanner {
             ? fn.contentStart
             : this.skipElement(fn.contentStart, fn.name, limit);
         }
+      } else if (name === 'categories' && !elem.selfClosing) {
+        caps.categories = this.scanCategories(contentStart);
       }
-      // Everything else (categories, groups, genres, tags) is stepped over.
+      // Everything else (groups, genres, tags) is stepped over.
       pos = elem.selfClosing
         ? contentStart
         : this.skipElement(contentStart, name, end);
@@ -316,8 +316,40 @@ export class NabScanner {
     return caps;
   }
 
-  private yield(): Promise<void> {
-    return new Promise((resolve) => setImmediate(resolve));
+  private scanCategories(from: number): NabCapsCategory[] {
+    const close = this.buf.indexOf(closer('categories'), from);
+    const limit = close === -1 ? this.end : close;
+    const categories: NabCapsCategory[] = [];
+    let pos = from;
+    while (pos < limit) {
+      const elem = this.nextElement(pos, limit);
+      if (!elem) break;
+      const id = toNumber(this.parseAttrs(elem.nameEnd, elem.attrsTo).id);
+      if (elem.name !== 'category' || elem.selfClosing) {
+        if (elem.name === 'category' && id !== undefined) {
+          categories.push({ id, subcats: [] });
+        }
+        pos = elem.selfClosing
+          ? elem.contentStart
+          : this.skipElement(elem.contentStart, elem.name, limit);
+        continue;
+      }
+      const end = this.skipElement(elem.contentStart, elem.name, limit);
+      const subcats: number[] = [];
+      let inner = elem.contentStart;
+      while (inner < end) {
+        const sub = this.nextElement(inner, end);
+        if (!sub) break;
+        const subId = toNumber(this.parseAttrs(sub.nameEnd, sub.attrsTo).id);
+        if (sub.name === 'subcat' && subId !== undefined) subcats.push(subId);
+        inner = sub.selfClosing
+          ? sub.contentStart
+          : this.skipElement(sub.contentStart, sub.name, end);
+      }
+      if (id !== undefined) categories.push({ id, subcats });
+      pos = end;
+    }
+    return categories;
   }
 
   /**

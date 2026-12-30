@@ -4,9 +4,10 @@ import { Alert } from '@aiostreams/ui/alert';
 import { Button } from '@aiostreams/ui/button';
 import { LuffyError } from '@aiostreams/ui/shared/luffy-error';
 import { useSession } from '@/lib/jellyfin/session';
-import { usePickableUsers } from '@/lib/jellyfin/history';
+import { useCanSwitch } from '@/lib/profiles';
 import { useViews } from '@/lib/jellyfin/queries';
 import { useFeature, useServerInfo } from '@/lib/jellyfin/server-info';
+import { openLink } from '@/lib/links';
 import { configureUrl } from '@/lib/paths';
 
 export function NoCatalogs() {
@@ -14,8 +15,7 @@ export function NoCatalogs() {
   const configure = configureUrl(client.base, useServerInfo());
   const configTip = useFeature('configSignIn');
   const views = useViews();
-  const users = usePickableUsers();
-  const several = (users.data?.length ?? 0) > 1;
+  const several = useCanSwitch();
   const button = 'rounded-full';
 
   return (
@@ -30,7 +30,7 @@ export function NoCatalogs() {
           <Button
             intent="white"
             className={button}
-            onClick={() => window.open(configure, '_blank')}
+            onClick={() => openLink(configure)}
           >
             <Trans>Configure</Trans>
           </Button>
@@ -45,7 +45,7 @@ export function NoCatalogs() {
         </Button>
         {several && (
           <Button intent="gray-subtle" className={button} onClick={switchUser}>
-            <Trans>Switch user</Trans>
+            <Trans>Switch profile</Trans>
           </Button>
         )}
         {changeServer && (

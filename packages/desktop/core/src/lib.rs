@@ -1,6 +1,8 @@
 pub mod bridge;
 pub mod discord;
+pub mod discovery;
 pub mod downloads;
+pub mod engine;
 pub mod external;
 pub mod licenses;
 pub mod logs;

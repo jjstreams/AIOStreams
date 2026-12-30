@@ -61,7 +61,7 @@ flowchart LR
 ```
 
 Everything here works on a [public instance](https://aiostreams.org/getting-started/public-instances).
-Host your own and you also get [a Usenet engine and more](#-on-your-own-instance).
+Host your own and you also get [Usenet and torrent engines and more](#-on-your-own-instance).
 
 ---
 
@@ -101,7 +101,7 @@ Because every source goes through AIOStreams, you set your rules once and they a
   debrid or Usenet library.
 - **Services** entered once and applied to every addon that can use them: Real-Debrid, AllDebrid, TorBox,
   Premiumize, Debrid-Link, put.io, Offcloud, PikPak, EasyDebrid and more for debrid; Easynews, NzbDAV, AltMount,
-  Stremio NNTP and StremThru Newz for Usenet.
+  NNTP and StremThru Newz for Usenet; and your own qBittorrent.
 
 <details>
 <summary><strong>The built-in addons</strong></summary>
@@ -127,7 +127,8 @@ Because every source goes through AIOStreams, you set your rules once and they a
 | **Stremio GDrive** | Your Google Drive |
 | **Library** | What's already in your debrid or Usenet library |
 
-Built-in addons that search torrents need a debrid service. Every built-in addon that searches supports
+Built-in addons that search torrents need a debrid service, or the torrent engine on your own instance. Every
+built-in addon that searches supports
 anime and Kitsu and MAL catalogs.
 
 </details>
@@ -156,12 +157,15 @@ for your computer, phone or TV.
 | --- | --- | --- |
 | Any browser | Nothing to install: your instance's `/web` or [web.aiostreams.org](https://web.aiostreams.org), which a phone can add to its home screen | A WebGPU engine: HEVC, Dolby Vision, TrueHD and DTS, audio tracks, styled subtitles |
 | Windows, macOS, Linux | [Desktop app](https://aiostreams.org/apps/desktop) | mpv: nearly any format, HDR, surround passthrough, styled subtitles |
+| iPhone and iPad (beta) | [iPhone and iPad app](https://aiostreams.org/apps/apple#on-an-iphone-or-ipad), installed by sideloading | AetherEngine: Apple's own player, and decoders for the rest |
+| Apple TV (beta) | [Apple TV app](https://aiostreams.org/apps/apple#on-an-apple-tv), installed by sideloading | AetherEngine: HDR and Dolby Vision, Atmos, styled subtitles |
 | Android phones and tablets | [Android app](https://aiostreams.org/apps/android) | ExoPlayer or mpv: HDR and Dolby Vision, passthrough, styled subtitles |
 | Android TV, Google TV, Fire TV | [Android app](https://aiostreams.org/apps/android#on-a-tv), with a layout made for the remote | ExoPlayer or mpv |
 | LG and Samsung TVs (beta) | [TV apps](https://aiostreams.org/apps/smart-tv), installed from a file | The TV's own player |
-| iPhone, iPad, Apple TV, Kodi… | A browser, or any [Jellyfin app](https://aiostreams.org/apps/jellyfin) such as Infuse or Swiftfin | The app's own player |
+| Kodi and other devices | A browser, or any [Jellyfin app](https://aiostreams.org/apps/jellyfin) such as Infuse or Swiftfin | The app's own player |
 
-The apps play streams with a link, such as debrid and Usenet ones; P2P torrents stay in Stremio.
+The apps play streams with a link, such as debrid and Usenet ones, and the desktop, Android, iOS and Apple TV apps
+also stream [torrents and Usenet releases themselves](https://aiostreams.org/apps#torrents-and-usenet-on-the-device).
 
 **It works as it comes.** The player needs no setting up:
 
@@ -172,8 +176,8 @@ The apps play streams with a link, such as debrid and Usenet ones; P2P torrents 
   optical or ARC link, and the TV switched to each video's frame rate.
 - Subtitles from your addons synced to the video by themselves, or by ear, or by picking the spoken line.
 - Seek previews, skipped intros and credits, and the next episode on its own.
-- **Anime upscaling** in the desktop and Android apps and the browser's WebGPU engine, which sharpens older and
-  lower-resolution anime as it plays.
+- **Anime upscaling** in the desktop, Android, iOS and Apple TV apps and the browser's WebGPU engine, which sharpens
+  older and lower-resolution anime as it plays.
 
 **It runs on your addons.** Catalogs, details, ratings, streams, subtitles and Live TV all come from addons.
 Tracker addons that support [Watch State](https://aiostreams.org/reference/addon-protocol/watch-state)
@@ -191,7 +195,7 @@ bring in your history, watchlist and ratings, and get your progress, ratings and
 - **Watch together** in sync with friends, on your server or across servers, with chat and reactions.
 - **Play on another device** turns the app into a remote for a TV or computer running it.
 - **Playlists**, a **mini player** that keeps playing while you browse, and **downloads** for offline viewing
-  on desktop and Android.
+  on computers, phones and tablets.
 - **Make it yours**: navigation along the top, down the side or in a corner on solid, frosted or liquid glass,
   themes and your own colours, and [custom CSS](https://aiostreams.org/reference/web-app-css)
   with hooks on every part of the app. The apps are in your language too, translated on
@@ -219,19 +223,24 @@ ElfHosted instance) adds what a public instance can't offer.
   [Usenet streaming benchmark](https://github.com/Viren070/nzb-streaming-benchmarks), which runs nine
   applications over the same releases, it is first to the first byte and first to finish a seek.
   [Usenet guide](https://aiostreams.org/guides/usenet).
-- **[Sonarr and Radarr](https://aiostreams.org/guides/sonarr-radarr)** can use the engine as their
-  SABnzbd download client: they grab as usual, and Plex, Jellyfin or Emby stream the release from Usenet on
-  demand, a library that takes no disk space. AIOStreams can also be their Newznab and Torznab indexer.
+- **A built-in torrent engine.** It joins a torrent's swarm when you press play and serves the file as an
+  ordinary stream any device can play, through a WireGuard tunnel or SOCKS5 proxy of its own if you like, and
+  can play private torrents, seeding them back. [Torrents guide](https://aiostreams.org/guides/torrents). Both engines are
+  [aiostreams-engine](https://github.com/AIOStreams/engine), which the Docker image includes.
+- **[Sonarr and Radarr](https://aiostreams.org/guides/sonarr-radarr)** can use the engines as their
+  SABnzbd and qBittorrent download clients: they grab as usual, and Plex, Jellyfin or Emby stream the release
+  from Usenet or its swarm on demand, a library that takes no disk space. AIOStreams can also be their Newznab
+  and Torznab indexer.
 - **A [release blocklist](https://aiostreams.org/guides/release-blocklist)** that remembers dead and
   fake releases, drops them before they're tried, and can be shared between instances.
-- **A dashboard** for the instance: live streams and bandwidth, analytics, logs, users, the Usenet library and
-  providers, cache, tasks, crash reports from the apps, and every runtime setting.
+- **A dashboard** for the instance: live streams and bandwidth, analytics, logs, users, the engines' library,
+  providers and swarms, cache, tasks, crash reports from the apps, and every runtime setting.
 - **Accounts** from `AIOSTREAMS_AUTH` or any OpenID Connect provider through [SSO](https://aiostreams.org/guides/sso),
   with per-user permissions, on SQLite or PostgreSQL, with Redis for several replicas.
 - **Proxies**: the built-in proxy, MediaFlow Proxy or StremThru, for services that limit how many IPs can stream.
 
 <p align="center">
-  <img src="packages/docs/public/showcase/dashboard.webp" alt="The dashboard, with two streams through the built-in proxy" width="850">
+  <img src="packages/docs/public/showcase/dashboard.webp" alt="The dashboard's overview, with one stream from the usenet engine and one through the built-in proxy" width="850">
 </p>
 
 ---
@@ -293,8 +302,9 @@ terms of every service you use with AIOStreams.
 
 AIOStreams builds on the work of many others, especially the developers of the addons it integrates.
 
-- [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [libass](https://github.com/libass/libass) and
-  [Media3 ExoPlayer](https://github.com/androidx/media), which the apps play video with, and
+- [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [libass](https://github.com/libass/libass),
+  [Media3 ExoPlayer](https://github.com/androidx/media) and
+  [AetherEngine](https://github.com/superuser404notfound/AetherEngine), which the apps play video with, and
   [WebGPU-Player](https://github.com/alchemyyy/WebGPU-Player) and [JASSUB](https://github.com/ThaUnknown/jassub),
   which play video and draw subtitles in a browser.
 - [Jellyfin](https://jellyfin.org), whose API the media server speaks.

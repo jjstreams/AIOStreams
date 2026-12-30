@@ -208,7 +208,11 @@ export async function bandwidthBreakdown(
     StreamSessionRepository.bandwidthSeries(sinceMs, bucketMs),
     StreamSessionRepository.bandwidthSeriesByUser(sinceMs, bucketMs),
   ]);
-  const byTransport: Record<StreamTransport, number> = { usenet: 0, proxy: 0 };
+  const byTransport: Record<StreamTransport, number> = {
+    usenet: 0,
+    torrent: 0,
+    proxy: 0,
+  };
   const perUser = new Map<string, number>();
   let total = 0;
   for (const r of rows) {

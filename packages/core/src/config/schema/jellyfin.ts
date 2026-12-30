@@ -52,7 +52,7 @@ export const jellyfinSchema = {
     ui: { min: 1024 },
   },
   imageRelayConcurrency: {
-    schema: z.number().int().min(1).max(512),
+    schema: z.int().min(1).max(512),
     default: 32,
     label: 'Concurrent image relays',
     description:
@@ -63,7 +63,7 @@ export const jellyfinSchema = {
     ui: { min: 1, max: 512 },
   },
   maxCatalogItems: {
-    schema: z.number().int().min(0),
+    schema: z.int().min(0),
     default: 250,
     label: 'Max items per library',
     description:
@@ -74,7 +74,7 @@ export const jellyfinSchema = {
     ui: { min: 0 },
   },
   maxLibraries: {
-    schema: z.number().int().min(0),
+    schema: z.int().min(0),
     default: 500,
     label: 'Max libraries per configuration',
     description:
@@ -85,7 +85,7 @@ export const jellyfinSchema = {
     ui: { min: 0, max: 500 },
   },
   catalogConcurrency: {
-    schema: z.number().int().min(1).max(64),
+    schema: z.int().min(1).max(64),
     default: 8,
     label: 'Concurrent catalog requests',
     description:
@@ -96,7 +96,7 @@ export const jellyfinSchema = {
     ui: { min: 1, max: 64 },
   },
   upcomingDays: {
-    schema: z.number().int().min(1).max(365),
+    schema: z.int().min(1).max(365),
     default: 90,
     label: 'Upcoming window (days)',
     description:
@@ -107,7 +107,7 @@ export const jellyfinSchema = {
     ui: { min: 1, max: 365 },
   },
   maxVersions: {
-    schema: z.number().int().min(1).max(500),
+    schema: z.int().min(1).max(500),
     default: 25,
     label: 'Max versions per item',
     description:
@@ -118,7 +118,7 @@ export const jellyfinSchema = {
     ui: { min: 1, max: 500 },
   },
   maxAppVersions: {
-    schema: z.number().int().min(1).max(10_000),
+    schema: z.int().min(1).max(10_000),
     default: 500,
     label: 'Max versions in the app',
     description:
@@ -128,12 +128,12 @@ export const jellyfinSchema = {
     secret: false,
     ui: { min: 1, max: 10_000 },
   },
-  maxPersonas: {
-    schema: z.number().int().min(0).max(100),
+  maxProfiles: {
+    schema: z.int().min(0).max(100),
     default: 20,
-    label: 'Max users per configuration',
+    label: 'Max profiles per configuration',
     description:
-      'How many extra users a configuration may offer its Jellyfin clients, on top of its own primary user. Each one is a name a client can sign in as, with its own watch history and variants, and all of them share the configuration password, so they separate households rather than secure them. 0 leaves only the primary user.',
+      'How many profiles a configuration may have on top of its owner. Each one is someone who signs in to the apps, with its own watch history and variants, and all of them share the configuration password, so they separate households rather than secure them. 0 leaves only the owner.',
     env: 'JELLYFIN_MAX_PERSONAS',
     requiresRestart: false,
     secret: false,
@@ -144,7 +144,7 @@ export const jellyfinSchema = {
     default: false,
     label: 'Sign in with a PIN alone',
     description:
-      "Lets a user with a PIN of at least the minimum length below sign in on a configuration's /jellyfin/<uuid>/<encryptedPassword> address, or on that user's own address, with that PIN instead of the configuration password, so its owner can hand each person their own user without sharing the password. That address holds the same credential as the configuration's Stremio manifest URL, so anyone with that URL who learns or guesses a PIN can use that user. The primary user signs in with its PIN alone only on its own address, and then acts for itself only, as any other user does; elsewhere it, and users without a PIN, still need the password. Five attempts in 15 minutes or 20 wrong PINs in a day lock a user out of this until that window ends, and one IP address gets 30 attempts an hour across all users; signing in with the password is counted apart. Turning this off, or raising the minimum below past a PIN's length, signs out the primary user's sessions that began with a PIN alone. Leave this off on a public instance.",
+      "Lets a profile with a PIN of at least the minimum length below sign in on a configuration's /jellyfin/<uuid>/<encryptedPassword> address, or on that profile's own address, with that PIN instead of the configuration password, so its owner can hand each person their own profile without sharing the password. That address holds the same credential as the configuration's Stremio manifest URL, so anyone with that URL who learns or guesses a PIN can use that profile. The owner signs in with its PIN alone only on its own address, and then acts for itself only, as any other profile does; elsewhere the owner, and profiles without a PIN, still need the password. Five attempts in 15 minutes or 20 wrong PINs in a day lock a profile out of this until that window ends, and one IP address gets 30 attempts an hour across all profiles; signing in with the password is counted apart. Turning this off, or raising the minimum below past a PIN's length, signs out the owner's sessions that began with a PIN alone. Leave this off on a public instance.",
     env: 'JELLYFIN_PIN_SIGN_IN',
     requiresRestart: false,
     secret: false,
@@ -154,11 +154,21 @@ export const jellyfinSchema = {
     default: 6,
     label: 'Shortest PIN that signs in alone',
     description:
-      'How many digits a PIN needs before it signs a user in without the configuration password. Shorter PINs still work after the password. A user is locked out of this after five attempts in 15 minutes or 20 wrong PINs in a day, so a short PIN is only as safe as the address it is typed on is private.',
+      'How many digits a PIN needs before it signs a profile in without the configuration password. Shorter PINs still work after the password. A profile is locked out of this after five attempts in 15 minutes or 20 wrong PINs in a day, so a short PIN is only as safe as the address it is typed on is private.',
     env: 'JELLYFIN_PIN_MIN_LENGTH',
     requiresRestart: false,
     secret: false,
     ui: { min: 4, max: 12 },
+  },
+  discovery: {
+    schema: z.boolean(),
+    default: true,
+    label: 'Answer apps looking for servers',
+    description:
+      "Lets the apps, and other Jellyfin apps, find this server on your network, as they find Jellyfin servers: it answers their broadcast on UDP port 7359 with its address, which is BASE_URL when that is set. It answers only devices with a local network address. A broadcast doesn't reach a Docker container on a bridge network, so the container needs host networking for this.",
+    env: 'JELLYFIN_DISCOVERY',
+    requiresRestart: true,
+    secret: false,
   },
   resolveOnOpen: {
     schema: z.enum(['always', 'never', 'user']),
@@ -287,7 +297,7 @@ export const jellyfinSchema = {
       ui: { min: 0, max: 1, step: 0.05 },
     },
     minSubmissions: {
-      schema: z.number().int().min(0),
+      schema: z.int().min(0),
       default: 0,
       label: 'Minimum submissions',
       description:

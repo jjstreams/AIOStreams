@@ -37,6 +37,8 @@ export function BandwidthCard() {
         {d && d.total > 0 && (
           <div className="text-xs text-[--muted]">
             {formatPercent((d.byTransport.usenet ?? 0) / d.total)} usenet ·{' '}
+            {(d.byTransport.torrent ?? 0) > 0 &&
+              `${formatPercent(d.byTransport.torrent / d.total)} torrent · `}
             {formatPercent((d.byTransport.proxy ?? 0) / d.total)} proxy
           </div>
         )}

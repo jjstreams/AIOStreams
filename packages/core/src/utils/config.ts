@@ -1,4 +1,4 @@
-﻿import {
+import {
   UserData,
   UserDataSchema,
   PresetObject,
@@ -28,18 +28,17 @@ import {
   APIError,
 } from './index.js';
 import { assertConfigAccessKey } from './auth.js';
+import { supportedCapabilities } from './service-capabilities.js';
 import {
   knownHealthCheckIds,
   validateConditionalActivation,
   validateVariants,
-  withOwnAccountLock,
 } from '../variants/runtime.js';
+import { isOwner, migrateProfiles } from './profiles.js';
+import { renameLegacyServiceIds } from './service-ids.js';
 import { parseSyncedUrl } from './sync/index.js';
-import { ZodError } from 'zod';
-import {
-  formatZodError as formatZodErrorImpl,
-  type FormatZodErrorOptions,
-} from './format-zod-error.js';
+import { formatZodError } from './format-zod-error.js';
+export { formatZodError };
 import {
   ExitConditionEvaluator,
   GroupConditionEvaluator,
@@ -51,11 +50,6 @@ import { FIELD_META } from './fieldMeta.js';
 import { config as appConfig } from '../config/index.js';
 
 const logger = createLogger('core');
-
-export const formatZodError = (
-  error: ZodError | unknown,
-  options?: FormatZodErrorOptions
-): string => formatZodErrorImpl(error, options);
 
 function getServiceCredentialDefault(
   serviceId: constants.ServiceId,
@@ -72,40 +66,41 @@ function getServiceCredentialForced(
 }
 
 export function getEnvironmentServiceDetails(): typeof constants.SERVICE_DETAILS {
+  const disabled = FeatureControl.disabledServices;
   return Object.fromEntries(
-    Object.entries(constants.SERVICE_DETAILS)
-      .filter(([id, _]) => !FeatureControl.disabledServices.has(id))
-      .map(([id, service]) => [
-        id as constants.ServiceId,
-        {
-          id: service.id,
-          name: service.name,
-          shortName: service.shortName,
-          knownNames: service.knownNames,
-          signUpText: service.signUpText,
-          credentials: service.credentials.map((cred) => ({
-            id: cred.id,
-            name: cred.name,
-            description: cred.description,
-            type: cred.type,
-            intent: cred.intent,
-            required: cred.required,
-            default: getServiceCredentialDefault(service.id, cred.id)
-              ? encryptString(getServiceCredentialDefault(service.id, cred.id)!)
-                  .data
-              : null,
-            forced: getServiceCredentialForced(service.id, cred.id)
-              ? encryptString(getServiceCredentialForced(service.id, cred.id)!)
-                  .data
-              : null,
-            constraints: cred.required
-              ? {
-                  min: 1,
-                }
-              : undefined,
-          })),
-        },
-      ])
+    Object.entries(constants.SERVICE_DETAILS).map(([id, service]) => [
+      id as constants.ServiceId,
+      {
+        id: service.id,
+        name: service.name,
+        shortName: service.shortName,
+        capabilities: supportedCapabilities(service.id),
+        knownNames: service.knownNames,
+        signUpText: service.signUpText,
+        disabled: disabled.get(id),
+        credentials: service.credentials.map((cred) => ({
+          id: cred.id,
+          name: cred.name,
+          description: cred.description,
+          type: cred.type,
+          intent: cred.intent,
+          required: cred.required,
+          default: getServiceCredentialDefault(service.id, cred.id)
+            ? encryptString(getServiceCredentialDefault(service.id, cred.id)!)
+                .data
+            : null,
+          forced: getServiceCredentialForced(service.id, cred.id)
+            ? encryptString(getServiceCredentialForced(service.id, cred.id)!)
+                .data
+            : null,
+          constraints: cred.required
+            ? {
+                min: 1,
+              }
+            : undefined,
+        })),
+      },
+    ])
   ) as typeof constants.SERVICE_DETAILS;
 }
 
@@ -116,6 +111,7 @@ export interface ValidateConfigOptions {
   decryptValues?: boolean;
   increasedManifestTimeout?: boolean;
   bypassManifestCache?: boolean;
+  setupKey?: string;
 }
 
 // A test selection reads only the expression and the health ids, so a pass stays a pass.
@@ -244,7 +240,7 @@ export async function validateConfig(
       config.preferredKeywords,
       appConfig.userLimits.maxKeywordFilters,
     ],
-    groups: [config.groups, appConfig.userLimits.maxGroups],
+    groups: [config.groups?.groupings, appConfig.userLimits.maxGroups],
   };
 
   for (const [name, [items, max]] of Object.entries(validations)) {
@@ -279,18 +275,10 @@ export async function validateConfig(
       }
     }
   };
-  const personas = config.jellyfin?.personas ?? [];
-  checkLinked('The primary user', config.jellyfin?.primary?.variants ?? []);
-  for (const persona of personas) {
-    checkLinked(`Persona "${persona.name}"`, persona.variants ?? []);
-  }
-  const primaryName = config.jellyfin?.primary?.name?.trim().toLowerCase();
-  if (
-    primaryName &&
-    personas.some((p) => p.name.trim().toLowerCase() === primaryName)
-  ) {
-    throw new Error(
-      `A persona and the primary user share the name "${config.jellyfin?.primary?.name}"`
+  for (const profile of config.profiles ?? []) {
+    checkLinked(
+      isOwner(profile) ? 'The owner' : `Profile "${profile.name}"`,
+      profile.variants ?? []
     );
   }
 
@@ -425,8 +413,13 @@ export async function validateConfig(
   }
 
   if (config.services) {
+    const disabled = FeatureControl.disabledServices;
     config.services = config.services.map((service: Service) =>
-      validateService(service, options?.decryptValues)
+      validateService(
+        disabled.has(service.id) ? { ...service, enabled: false } : service,
+        options?.decryptValues,
+        options?.skipErrorsFromAddonsOrProxies
+      )
     );
   }
 
@@ -465,7 +458,7 @@ export async function validateConfig(
 
   if (needTmdb && !tmdbAuth) {
     throw new Error(
-      'A TMDB API key or access token is required for the following features: title matching, year matching, and digital release filter'
+      'A TMDB API key or access token is required for the following features: title matching, year matching, digital release filter, and bitrate from metadata runtime'
     );
   }
 
@@ -507,20 +500,13 @@ export async function validateConfig(
     }
   }
 
-  if (FeatureControl.disabledServices.size > 0) {
-    for (const service of config.services ?? []) {
-      if (FeatureControl.disabledServices.has(service.id)) {
-        service.enabled = false;
-      }
-    }
-  }
-
   await validateRegexes(config, options?.skipErrorsFromAddonsOrProxies);
 
   await new AIOStreams(ensureDecrypted(config), {
     skipFailedAddons: options?.skipErrorsFromAddonsOrProxies ?? false,
     increasedManifestTimeout: options?.increasedManifestTimeout ?? false,
     bypassManifestCache: options?.bypassManifestCache ?? false,
+    setupKey: options?.setupKey,
   }).initialise();
 
   return config;
@@ -570,10 +556,19 @@ function removeInvalidPresetReferences(config: UserData) {
       existingPresetIds?.includes(preset)
     );
   }
+  // An emptied list stays None: automatic could take trackers others picked.
+  for (const profile of config.profiles ?? []) {
+    if (profile.trackers) {
+      profile.trackers = profile.trackers.filter((id) =>
+        existingPresetIds?.includes(id)
+      );
+    }
+  }
   return config;
 }
 
 export function applyMigrations(config: any): UserData {
+  renameLegacyServiceIds(config);
   if (
     config &&
     config.addonPassword !== undefined &&
@@ -610,6 +605,8 @@ export function applyMigrations(config: any): UserData {
         break;
     }
   }
+
+  migrateProfiles(config);
 
   if (typeof config.digitalReleaseFilter === 'boolean') {
     const oldValue = config.digitalReleaseFilter;
@@ -899,6 +896,16 @@ export function applyMigrations(config: any): UserData {
       }
       return { ...preset, options: { ...rest, api } };
     });
+
+    config.presets = config.presets.map((preset: any) => {
+      if (preset.type !== 'xtream' || !preset.options) return preset;
+      const { server, username, password, ...rest } = preset.options;
+      if (rest.login !== undefined || server === undefined) return preset;
+      return {
+        ...preset,
+        options: { ...rest, login: { server, username, password } },
+      };
+    });
   }
 
   if (config.formatter && config.formatter.definition) {
@@ -1100,48 +1107,95 @@ function validateSyncedPlaceholders(config: UserData) {
   }
 }
 
+/** Never decrypts: the sender may only hold a secret's encrypted form. */
+function openServerValue(
+  value: any,
+  own: string | null | undefined,
+  owner: string,
+  field: string
+) {
+  if (!isEncrypted(value)) return value;
+  if (!own)
+    throw new Error(
+      `${owner} ${field} is set to a default this instance doesn't provide. Enter your own ${field}.`
+    );
+  return own;
+}
+
+const PROXY_FIELD_NAMES = {
+  url: 'URL',
+  publicUrl: 'public URL',
+  credentials: 'credentials',
+} as const;
+
+function openProxy(proxy: StreamProxyConfig): StreamProxyConfig {
+  assertOwnAddress('proxy', proxy.url, [proxy.credentials]);
+  const { force, default: defaults } = appConfig.proxy;
+  const open = (field: keyof typeof PROXY_FIELD_NAMES) =>
+    proxy[field]
+      ? openServerValue(
+          proxy[field],
+          force[field] ?? defaults[field],
+          "The proxy's",
+          PROXY_FIELD_NAMES[field]
+        )
+      : undefined;
+  return {
+    ...proxy,
+    url: open('url'),
+    publicUrl: open('publicUrl'),
+    credentials: open('credentials'),
+  };
+}
+
+function openCredentials(service: Service): Service['credentials'] {
+  const { url, ...others } = service.credentials;
+  const details = constants.SERVICE_DETAILS[service.id];
+  const name = details?.name ?? service.id;
+  assertOwnAddress(name, url, Object.values(others));
+  return Object.fromEntries(
+    Object.entries(service.credentials).map(([id, value]) => [
+      id,
+      openServerValue(
+        value,
+        getServiceCredentialForced(service.id, id) ??
+          getServiceCredentialDefault(service.id, id),
+        `${name}'s`,
+        details?.credentials.find((c) => c.id === id)?.name ?? id
+      ),
+    ])
+  );
+}
+
+function assertOwnAddress(name: string, url: unknown, secrets: unknown[]) {
+  if (
+    url &&
+    url !== appConfig.bootstrap.baseUrl &&
+    !isEncrypted(url as string) &&
+    secrets.some((secret) => isEncrypted(secret as string))
+  ) {
+    throw new Error(
+      `This instance's default ${name} credentials only work with this instance's ${name} URL.`
+    );
+  }
+}
+
 function ensureDecrypted(config: UserData): UserData {
   const decryptedConfig: UserData = structuredClone(config);
-
-  // Helper function to decrypt a value if needed
-  const tryDecrypt = (value: any, context: string) => {
-    if (!isEncrypted(value)) return value;
-    const { success, data, error } = decryptString(value);
-    if (!success) {
-      throw new Error(`Failed to decrypt ${context}: ${error}`);
-    }
-    return data;
-  };
-
-  // Decrypt service credentials
   for (const service of decryptedConfig.services ?? []) {
-    if (!service.credentials) continue;
-    for (const [credential, value] of Object.entries(service.credentials)) {
-      service.credentials[credential] = tryDecrypt(
-        value,
-        `credential ${credential}`
-      );
-    }
+    if (service.enabled && service.credentials)
+      service.credentials = openCredentials(service);
   }
-  // Decrypt proxy config
-  if (decryptedConfig.proxy) {
-    decryptedConfig.proxy.credentials = decryptedConfig.proxy.credentials
-      ? tryDecrypt(decryptedConfig.proxy.credentials, 'proxy credentials')
-      : undefined;
-    decryptedConfig.proxy.url = decryptedConfig.proxy.url
-      ? tryDecrypt(decryptedConfig.proxy.url, 'proxy URL')
-      : undefined;
-    decryptedConfig.proxy.publicUrl = decryptedConfig.proxy.publicUrl
-      ? tryDecrypt(decryptedConfig.proxy.publicUrl, 'proxy public URL')
-      : undefined;
+  if (decryptedConfig.proxy?.enabled) {
+    decryptedConfig.proxy = openProxy(decryptedConfig.proxy);
   }
-
   return decryptedConfig;
 }
 
 function validateService(
   service: Service,
-  decryptValues: boolean = false
+  decryptValues: boolean = false,
+  skipErrors: boolean = false
 ): Service {
   const serviceMeta = getEnvironmentServiceDetails()[service.id];
 
@@ -1149,7 +1203,10 @@ function validateService(
     throw new Error(`Service ${service.id} not found`);
   }
 
-  if (serviceMeta.credentials.every((cred) => cred.forced)) {
+  if (
+    !serviceMeta.disabled &&
+    serviceMeta.credentials.every((cred) => cred.forced)
+  ) {
     service.enabled = true;
   }
 
@@ -1158,8 +1215,7 @@ function validateService(
       try {
         service.credentials[credential.id] = validateOption(
           credential,
-          service.credentials?.[credential.id],
-          decryptValues
+          service.credentials?.[credential.id]
         );
       } catch (error) {
         throw new Error(
@@ -1167,6 +1223,21 @@ function validateService(
         );
       }
     }
+    let opened: Service['credentials'];
+    try {
+      opened = openCredentials(service);
+    } catch (error) {
+      if (!skipErrors) throw error;
+      logger.warn(
+        {
+          service: service.id,
+          err: error instanceof Error ? error.message : String(error),
+        },
+        'turning off a service whose credentials this server cannot use'
+      );
+      return { ...service, enabled: false };
+    }
+    if (decryptValues) service.credentials = opened;
   }
   return service;
 }
@@ -1224,11 +1295,7 @@ async function validateGroup(group: Group, healthIds: string[] = []) {
   }
 }
 
-export function validateOption(
-  option: Option,
-  value: any,
-  decryptValues: boolean = false
-): any {
+export function validateOption(option: Option, value: any): any {
   if (typeof value === 'string' && value === 'undefined') {
     value = undefined;
   }
@@ -1245,7 +1312,11 @@ export function validateOption(
     }
     return value;
   }
-  if (option.type === 'subsection' || option.type === 'nab-endpoint') {
+  if (
+    option.type === 'subsection' ||
+    option.type === 'nab-endpoint' ||
+    option.type === 'endpoint'
+  ) {
     for (const subOption of option.subOptions ?? []) {
       // for subsection, the value must be an object
       if (typeof value !== 'object' || Array.isArray(value)) {
@@ -1255,11 +1326,7 @@ export function validateOption(
       }
       const subValue = value[subOption.id];
       try {
-        value[subOption.id] = validateOption(
-          subOption,
-          subValue,
-          decryptValues
-        );
+        value[subOption.id] = validateOption(subOption, subValue);
       } catch (error) {
         throw new Error(
           `The value for sub-option '${subOption.name}' in subsection option '${option.name}' is invalid: ${error}`
@@ -1347,25 +1414,6 @@ export function validateOption(
     }
   }
 
-  // Not only passwords: DEFAULT_SERVICE_CREDENTIALS and FORCED_SERVICE_CREDENTIALS
-  // reach the config encrypted whatever the type (getEnvironmentServiceDetails),
-  // e.g. a NzbDAV or AltMount URL.
-  if (
-    (option.type === 'password' ||
-      option.type === 'string' ||
-      option.type === 'url') &&
-    decryptValues &&
-    isEncrypted(value)
-  ) {
-    const { success, data, error } = decryptString(value);
-    if (!success) {
-      throw new Error(
-        `Option ${option.id} is encrypted but failed to decrypt: ${error}`
-      );
-    }
-    value = data;
-  }
-
   return value;
 }
 
@@ -1401,6 +1449,7 @@ async function validateProxy(
     }
     if (proxy.id === constants.BUILTIN_SERVICE) {
       proxy.url = appConfig.bootstrap.baseUrl;
+      proxy.publicUrl = undefined;
     }
     if (!proxy.url) {
       throw new Error('Proxy URL is required');
@@ -1409,36 +1458,23 @@ async function validateProxy(
       throw new Error('Proxy credentials are required');
     }
 
-    if (isEncrypted(proxy.credentials) && decryptCredentials) {
-      const { success, data, error } = decryptString(proxy.credentials);
-      if (!success) {
-        throw new Error(
-          `Proxy credentials for ${proxy.id} are encrypted but failed to decrypt: ${error}`
-        );
-      }
-      proxy.credentials = data;
+    let opened: StreamProxyConfig;
+    try {
+      opened = openProxy(proxy);
+    } catch (error) {
+      if (!skipProxyErrors) throw error;
+      logger.warn(
+        {
+          proxyId: proxy.id,
+          err: error instanceof Error ? error.message : String(error),
+        },
+        'turning off a proxy whose values this server cannot use'
+      );
+      return { ...proxy, enabled: false };
     }
-    if (isEncrypted(proxy.url) && decryptCredentials) {
-      const { success, data, error } = decryptString(proxy.url);
-      if (!success) {
-        throw new Error(
-          `Proxy URL for ${proxy.id} is encrypted but failed to decrypt: ${error}`
-        );
-      }
-      proxy.url = data;
-    }
-    if (proxy.publicUrl && isEncrypted(proxy.publicUrl) && decryptCredentials) {
-      const { success, data, error } = decryptString(proxy.publicUrl);
-      if (!success) {
-        throw new Error(
-          `Proxy public URL for ${proxy.id} is encrypted but failed to decrypt: ${error}`
-        );
-      }
-      proxy.publicUrl = data;
-    }
+    if (decryptCredentials) Object.assign(proxy, opened);
 
-    // use decrypted proxy config for validation.
-    const ProxyService = createProxy(ensureDecrypted(config).proxy ?? {});
+    const ProxyService = createProxy(opened);
 
     try {
       proxy.publicIp || (await ProxyService.getPublicIp());
@@ -1523,7 +1559,8 @@ const METADATA_FIELDS: (keyof UserData)[] = [
 // prettier-ignore
 const MISC_FIELDS: (keyof UserData)[] = [
   'autoPlay', 'areYouStillThere', 'statistics', 'dynamicAddonFetching',
-  'failover', 'serviceWrap', 'cacheAndPlay', 'preloadStreams', 'precacheSelector',
+  'failover', 'serviceWrap', 'cacheAndPlay', 'preloadStreams',
+  'precacheNextEpisode', 'precacheSelector', 'precacheSingleStream',
   'hideErrors', 'hideErrorsForResources', 'addonCategoryColors', 'catalogModifications', 'newCatalogsDisabled', 'upstreamCatalogOrder', 'mergedCatalogs',
   'accessKey', 'externalDownloads', 'autoRemoveDownloads', 'checkOwned', 'showChanges',
 ];
@@ -1539,7 +1576,7 @@ const BRANDING_FIELDS: (keyof UserData)[] = [
 // so a parent's would target fields the child lacks.
 // prettier-ignore
 const PERSONAL_FIELDS: (keyof UserData)[] = [
-  'appliedTemplates', 'variants', 'healthChecks',
+  'appliedTemplates', 'appliedFormatters', 'variants', 'healthChecks', 'profiles',
 ];
 
 /**
@@ -1716,15 +1753,5 @@ export function mergeConfigs(parent: UserData, child: UserData): UserData {
       }
     }
   }
-
-  // Personas key this config's own rows and name its own variants.
-  if (child.jellyfin?.personas) {
-    result.jellyfin = {
-      ...result.jellyfin,
-      personas: child.jellyfin.personas,
-    };
-  } else if (result.jellyfin?.personas) {
-    result.jellyfin = { ...result.jellyfin, personas: undefined };
-  }
-  return withOwnAccountLock(result, child);
+  return result;
 }

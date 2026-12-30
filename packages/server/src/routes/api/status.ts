@@ -69,7 +69,7 @@ const statusInfo = async (): Promise<StatusResponse> => {
         resolveOnOpen: appConfig.jellyfin.resolveOnOpen,
         maxCatalogItems: appConfig.jellyfin.maxCatalogItems,
         maxLibraries: libraryLimit(),
-        maxPersonas: appConfig.jellyfin.maxPersonas,
+        maxProfiles: appConfig.jellyfin.maxProfiles,
         pinSignIn: appConfig.jellyfin.pinSignIn,
         pinMinLength: appConfig.jellyfin.pinMinLength,
         maxTrackers: appConfig.watchState.maxSinks,
@@ -82,10 +82,9 @@ const statusInfo = async (): Promise<StatusResponse> => {
         },
       },
       community: {
-        formatters: appConfig.community.formatters,
-        templates: appConfig.community.templates,
-        minAccountAge: appConfig.community.minAccountAge,
+        url: appConfig.community.url,
       },
+      communityListing: appConfig.community.listingToken ?? undefined,
       // Public endpoint: the button renders pre-auth, so nothing identifying
       // the provider goes here.
       oidc: {

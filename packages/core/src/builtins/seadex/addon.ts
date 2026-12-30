@@ -1,9 +1,9 @@
 import {
   BaseDebridAddon,
+  BaseDebridConfig,
   BaseDebridConfigSchema,
   SearchMetadata,
 } from '../base/debrid.js';
-import { z } from 'zod';
 import {
   createLogger,
   getTimeTakenSincePoint,
@@ -11,24 +11,20 @@ import {
   AnimeDatabase,
 } from '../../utils/index.js';
 import { SeaDexDataset } from './dataset.js';
-import { NZB, UnprocessedTorrent } from '../../debrid/utils.js';
+import { NZB, Torrent } from '../../debrid/utils.js';
 import { validateInfoHash } from '../utils/debrid.js';
 
 const logger = createLogger('seadex');
 
-export const SeaDexAddonConfigSchema = BaseDebridConfigSchema;
-
-export type SeaDexAddonConfig = z.infer<typeof SeaDexAddonConfigSchema>;
-
-export class SeaDexAddon extends BaseDebridAddon<SeaDexAddonConfig> {
+export class SeaDexAddon extends BaseDebridAddon<BaseDebridConfig> {
   readonly id = 'seadex';
   readonly name = 'SeaDex';
   readonly version = '1.0.0';
   readonly logger = logger;
   readonly dataset: SeaDexDataset;
 
-  constructor(userData: SeaDexAddonConfig, clientIp?: string) {
-    super(userData, SeaDexAddonConfigSchema, clientIp);
+  constructor(userData: BaseDebridConfig, clientIp?: string) {
+    super(userData, BaseDebridConfigSchema, clientIp);
     this.dataset = SeaDexDataset.getInstance();
   }
 
@@ -36,9 +32,7 @@ export class SeaDexAddon extends BaseDebridAddon<SeaDexAddonConfig> {
     return [];
   }
 
-  protected async _searchTorrents(
-    parsedId: ParsedId
-  ): Promise<UnprocessedTorrent[]> {
+  protected async _searchTorrents(parsedId: ParsedId): Promise<Torrent[]> {
     // SeaDex only works with anime
     const metadata = await this.getSearchMetadata();
     if (!metadata.isAnime) {
@@ -88,7 +82,7 @@ export class SeaDexAddon extends BaseDebridAddon<SeaDexAddonConfig> {
       }
 
       const seenTorrents = new Set<string>();
-      const torrents: UnprocessedTorrent[] = [];
+      const torrents: Torrent[] = [];
       let redactedCount = 0;
 
       for (const torrent of torrentsList) {

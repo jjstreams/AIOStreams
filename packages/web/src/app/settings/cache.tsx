@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Select } from '@aiostreams/ui/select';
-import { Switch } from '@aiostreams/ui/switch';
+import { Switch } from '@/components/switch';
 import { Button } from '@aiostreams/ui/button';
 import { formatBytes } from '@aiostreams/ui/core/format';
 import {
@@ -20,7 +20,6 @@ import {
   type CacheCategory,
 } from '@/lib/cache';
 import { SettingsCard, SettingsRow } from './_components/settings-card';
-import { onDevice } from './_components/common';
 
 const cacheLabels = (
   category: CacheCategory
@@ -125,7 +124,7 @@ export function CacheSection() {
 
   return (
     <>
-      <SettingsCard description={onDevice()}>
+      <SettingsCard holds="local">
         <Switch
           side="right"
           label={t`Save what you browse`}

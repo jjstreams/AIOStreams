@@ -41,8 +41,11 @@ import {
   RequestOptions,
   DistributedLock,
   requestLockType,
+  nextTurn,
+  turnSpent,
 } from '../utils/index.js';
 import { Preset, PresetManager } from '../presets/index.js';
+import type { StreamParser } from '../parser/index.js';
 import {
   track,
   classifyAddonError,
@@ -53,6 +56,24 @@ import {
 import { z } from 'zod';
 
 const logger = createLogger('wrappers');
+
+const ErrorBodySchema = z.object({
+  error: z.object({
+    message: z.string().min(1),
+  }),
+});
+
+/** The status, with the addon's own reason where it answers in this server's error shape. */
+async function failureOf(
+  res: Awaited<ReturnType<typeof makeRequest>>
+): Promise<string> {
+  const plain = `${res.status} - ${res.statusText}`;
+  if (!res.headers.get('content-type')?.includes('json')) return plain;
+  const body: unknown = await res.json().catch(() => null);
+  return ErrorBodySchema.validate(body)
+    ? `${res.status} - ${body.error.message}`
+    : plain;
+}
 
 // `Cache.getInstance` accepts a lazy `maxSize` resolver so the per-resource
 // runtime-config override is honoured without reading it at module-load
@@ -126,7 +147,7 @@ function resolveTtl(
  * Builtins that keep their own caches, under any configured TTLs: caching
  * their answers again only holds copies and serves them stale.
  */
-const SELF_CACHED: Record<string, number> = { xtream: -1 };
+const SELF_CACHED: Record<string, number> = { xtream: -1, m3u: -1 };
 
 type ResourceParams = {
   type: string;
@@ -157,7 +178,7 @@ export class Wrapper {
    */
   private validateArray<T>(
     data: unknown,
-    schema: z.ZodSchema<T>,
+    schema: z.ZodType<T>,
     resourceName: string
   ): T[] {
     if (!Array.isArray(data)) {
@@ -219,7 +240,7 @@ export class Wrapper {
           forwardIp: this.addon.ip,
         });
         if (!res.ok) {
-          throw new Error(`${res.status} - ${res.statusText}`);
+          throw new Error(await failureOf(res));
         }
         const data = await res.json();
         const manifest = ManifestSchema.safeParse(data);
@@ -375,10 +396,8 @@ export class Wrapper {
     const parser = new (this.preset.getParser())(this.addon);
     let invalidateCache: boolean = false;
     try {
-      const parsedStreams = streams
-        .flatMap((stream: Stream) => parser.parse(stream))
-        .filter((stream: any) => !stream.skip);
-      if (parsedStreams.every((stream) => 'skip' in stream || stream.error)) {
+      const parsedStreams = await this.parseStreams(parser, streams);
+      if (parsedStreams.every((stream) => stream.error)) {
         invalidateCache = true;
       }
       logger.debug(
@@ -389,7 +408,7 @@ export class Wrapper {
         },
         'parsed streams'
       );
-      return parsedStreams as ParsedStream[];
+      return parsedStreams;
     } catch (error) {
       invalidateCache = true;
       throw error;
@@ -470,7 +489,6 @@ export class Wrapper {
       this.addon.preset.type,
       this.manifestUrl
     );
-    const hit = { fromCache: false };
     const meta: Meta = await this.makeResourceRequest(
       'meta',
       { type, id },
@@ -484,31 +502,47 @@ export class Wrapper {
         id,
         headers: this.addon.headers,
         options: this.addon.preset.options,
-      }),
-      hit
+      })
     );
-    /*
-     * A cached meta was validated on the way in, so the schema is not re-run
-     * over every episode. Metas carrying per-video streams still take the full
-     * path: those streams are cached unparsed.
-     */
-    if (hit.fromCache && !meta.videos?.some((v) => v.streams?.length)) {
+    if (!meta.videos?.some((v) => v.streams?.length)) {
       return meta as ParsedMeta;
     }
-    // parse streams in meta.videos.streams if present
     const parser = new (this.preset.getParser())(this.addon);
-    if (meta.videos) {
-      meta.videos = meta.videos.map((video) => {
-        const parsedStreams = video.streams
-          ?.map((stream) => parser.parse(stream))
-          .filter((stream) => ('skip' in stream ? !stream.skip : true));
-        if (parsedStreams) {
-          video.streams = parsedStreams as ParsedStream[];
-        }
-        return video;
-      });
+    const videos = [];
+    for (const video of meta.videos) {
+      videos.push(
+        video.streams
+          ? {
+              ...video,
+              streams: await this.parseStreams(parser, video.streams),
+            }
+          : video
+      );
     }
-    return ParsedMetaSchema.parse(meta);
+    return ParsedMetaSchema.parse({ ...meta, videos });
+  }
+
+  private async parseStreams(
+    parser: StreamParser,
+    streams: Stream[]
+  ): Promise<ParsedStream[]> {
+    const parsed: ParsedStream[] = [];
+    for (const stream of streams) {
+      if (turnSpent()) await nextTurn();
+      try {
+        const result = parser.parse(stream);
+        if (!('skip' in result)) parsed.push(result);
+      } catch (error) {
+        logger.error(
+          {
+            addon: this.getAddonName(this.addon),
+            err: error instanceof Error ? error.message : String(error),
+          },
+          'invalid stream in response, filtering it out'
+        );
+      }
+    }
+    return parsed;
   }
 
   async getSubtitles(
@@ -640,8 +674,6 @@ export class Wrapper {
     cacheTtl: number;
     shouldCache?: (data: T) => boolean;
     bypassCache?: boolean;
-    /** Set to true when the value came from the cache rather than upstream. */
-    hit?: { fromCache: boolean };
   }): Promise<T> {
     const {
       requestFn,
@@ -652,7 +684,6 @@ export class Wrapper {
       cacheTtl,
       shouldCache,
       bypassCache,
-      hit,
     } = options;
 
     let doBackground = appConfig.resources.background.enabled && cacher;
@@ -666,7 +697,6 @@ export class Wrapper {
           { addon: this.getAddonName(this.addon), resource: resourceName },
           'returning cached resource'
         );
-        if (hit) hit.fromCache = true;
         return cached;
       }
     }
@@ -743,8 +773,7 @@ export class Wrapper {
     validator: (data: unknown) => T,
     cacher: Cache<string, T> | undefined,
     cacheTtl: number,
-    cacheKey?: string,
-    hit?: { fromCache: boolean }
+    cacheKey?: string
   ) {
     const { type, id, extras } = params;
     const url = this.buildResourceUrl(resource, type, id, extras);
@@ -775,7 +804,7 @@ export class Wrapper {
       });
 
       if (!res.ok) {
-        throw new Error(`${res.status} - ${res.statusText}`);
+        throw new Error(await failureOf(res));
       }
 
       const data: unknown = await res.json();
@@ -793,7 +822,6 @@ export class Wrapper {
         cacheTtl,
         shouldCache: (data: T) =>
           resource !== 'stream' || (Array.isArray(data) && data.length > 0),
-        hit,
       });
       const count = this.resultCountOf(data);
       track({

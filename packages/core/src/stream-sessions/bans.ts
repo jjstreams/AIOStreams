@@ -7,7 +7,11 @@ import {
 import type { UserData } from '../db/schemas.js';
 import { createLogger } from '../logging/logger.js';
 import { appConfig } from '../utils/index.js';
-import { AIOSTREAMS_SERVICE, BUILTIN_SERVICE } from '../utils/constants.js';
+import {
+  AIOSTREAMS_SERVICE,
+  BUILTIN_SERVICE,
+  QBITTORRENT_SERVICE,
+} from '../utils/constants.js';
 import { parseCredential } from '../utils/auth.js';
 
 const logger = createLogger('streams');
@@ -231,8 +235,9 @@ export function configStreamUsernames(userData: ConfigIdentity): string[] {
 
 /**
  * Whether the built-in proxy carries every stream this configuration plays,
- * apart from native usenet streams, which the usenet engine checks under their
- * own owner. Only those two paths send a refused stream to the ban video; a
+ * apart from this instance's own usenet, torrent and qBittorrent streams, which
+ * are checked under their own owner as they are served. Only those two paths
+ * send a refused stream to the ban video; a
  * stream from an addon or service outside the proxied set goes straight to
  * the player.
  */
@@ -254,7 +259,9 @@ function proxiesEveryStream(userData: ConfigIdentity): boolean {
       (userData.services ?? [])
         .filter(
           (service) =>
-            service.enabled !== false && service.id !== AIOSTREAMS_SERVICE
+            service.enabled !== false &&
+            service.id !== AIOSTREAMS_SERVICE &&
+            service.id !== QBITTORRENT_SERVICE
         )
         .every((service) => services.includes(service.id)));
   return everyAddon && everyService;

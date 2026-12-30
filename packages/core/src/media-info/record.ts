@@ -1,14 +1,19 @@
 import { z } from 'zod';
 
-/** Raise when the prober or record shape changes, so files re-probe on play. */
+/** Raise when records are wrong or missing something worth reading every file again for. */
 export const MEDIA_INFO_VERSION = 1;
+/**
+ * Raise for a compatible prober change instead: nothing is probed again, and
+ * on the community site a newer minor's record replaces an older one's.
+ */
+export const MEDIA_INFO_MINOR = 1;
 
 const text = z.string().max(512).optional();
 const count = z.number().nonnegative().optional();
 
 const commonTrack = {
   /** Stream index in the container, across every track type. */
-  index: z.number().int().nonnegative(),
+  index: z.int().nonnegative(),
   codec: text,
   profile: text,
   language: text,
@@ -43,6 +48,7 @@ const VideoTrackSchema = z.object({
   interlaced: z.boolean().optional(),
   dvProfile: count,
   dvLevel: count,
+  dvCompatibilityId: count,
   hdr10Plus: z.boolean().optional(),
   /** HDR formats a source reported without the details above. */
   hdr: z.array(z.string().max(16)).max(8).optional(),

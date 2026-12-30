@@ -36,7 +36,7 @@ import {
   initDb,
   initialiseConfig,
   liftStreamBan,
-  personaUserId,
+  profileUserId,
   quickConnectInitiate,
   StreamSessionRepository,
   UserRepository,
@@ -95,7 +95,7 @@ async function newAccount(
       credentials: `${streamUser}:secret`,
       ...proxy,
     },
-    jellyfin: { primary: { name: 'Owner', lock: OWNER_PIN, address } },
+    profiles: [{ id: '', name: 'Owner', lock: OWNER_PIN, address }],
   } as unknown as UserData;
   const { uuid } = await UserRepository.createUser(config, PASSWORD);
   return { uuid, address, streamUser };
@@ -247,7 +247,7 @@ describe('a configuration under a user ban', () => {
       (
         await call('/jellyfin/AIOStreams/Token', {
           token,
-          body: { UserId: personaUserId(account.uuid, ''), Pw: OWNER_PIN },
+          body: { UserId: profileUserId(account.uuid, ''), Pw: OWNER_PIN },
         })
       ).status
     ).toBe(401);
@@ -297,7 +297,7 @@ describe('a configuration under a user ban', () => {
       (
         await call('/jellyfin/AIOStreams/Token', {
           token,
-          body: { UserId: personaUserId(account.uuid, ''), Pw: OWNER_PIN },
+          body: { UserId: profileUserId(account.uuid, ''), Pw: OWNER_PIN },
         })
       ).status
     ).toBe(200);

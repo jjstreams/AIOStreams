@@ -1,9 +1,8 @@
 import { t } from '@lingui/core/macro';
-import { Trans } from '@lingui/react/macro';
 import React from 'react';
-import { BiArrowBack, BiLinkExternal } from 'react-icons/bi';
+import { BiLinkExternal } from 'react-icons/bi';
 import { LuArrowLeft, LuSkipBack, LuSkipForward } from 'react-icons/lu';
-import { Button, IconButton } from '@aiostreams/ui/button';
+import { IconButton } from '@aiostreams/ui/button';
 import { cn } from '@aiostreams/ui/core/styling';
 import { useSession } from '@/lib/jellyfin/session';
 import { useItem } from '@/lib/jellyfin/queries';
@@ -17,6 +16,7 @@ import {
   usePlaybackPrefs,
   type PlaybackPrefs,
 } from '@/lib/jellyfin/user-config';
+import { openLink } from '@/lib/links';
 import { goBack, navigate, to } from '@/lib/paths';
 import { closePlayback } from '@/lib/playback/session';
 import {
@@ -30,6 +30,7 @@ import type { PlayerController } from '@/lib/playback/controller';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
 import { PlayerControls } from '@/features/player/controls';
 import { Cover } from '@/features/player/cover';
+import { PlayerFailure } from '@/features/player/failure';
 import { OBJECT_FIT, usePlayerPage } from '@/app/player/page';
 
 interface TrailerProps {
@@ -261,39 +262,19 @@ function TrailerFailure({
   external?: string;
   onBack(): void;
 }) {
-  useAction('back', onBack);
   return (
-    <div
-      data-ui="player-error"
-      className="fixed inset-0 z-20 flex items-center justify-center bg-black/90 p-6"
-    >
-      <div className="max-w-md space-y-4 text-center">
-        <p className="text-lg font-semibold [overflow-wrap:anywhere]">
-          {message}
-        </p>
-        <div className="flex flex-col justify-center gap-2 sm:flex-row">
-          <Button
-            intent={external ? 'gray-outline' : 'white'}
-            className="rounded-full"
-            leftIcon={<BiArrowBack className="rtl:-scale-x-100" />}
-            autoFocus={!external}
-            onClick={onBack}
-          >
-            <Trans>Back</Trans>
-          </Button>
-          {external && (
-            <Button
-              intent="white"
-              className="rounded-full"
-              leftIcon={<BiLinkExternal />}
-              autoFocus
-              onClick={() => window.open(external, '_blank', 'noopener')}
-            >
-              <Trans>Open its page</Trans>
-            </Button>
-          )}
-        </div>
-      </div>
-    </div>
+    <PlayerFailure
+      message={message}
+      onBack={onBack}
+      action={
+        external
+          ? {
+              label: t`Open its page`,
+              icon: <BiLinkExternal />,
+              run: () => openLink(external),
+            }
+          : undefined
+      }
+    />
   );
 }

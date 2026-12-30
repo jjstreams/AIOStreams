@@ -2,7 +2,8 @@ import { constants } from '../../utils/index.js';
 import { getDb } from '../db.js';
 import type { DbDriver } from '../driver/types.js';
 import { join, sql } from '../sql.js';
-import type { JellyfinSettings } from '../schemas.js';
+import type { Profile } from '../schemas.js';
+import { isOwner } from '../../utils/profiles.js';
 
 /**
  * Stands for the primary user in `persona`. A persona id starts with a letter
@@ -14,8 +15,8 @@ export const PRIMARY_ADDRESS_USER = '@primary';
 export interface JellyfinAddressTarget {
   uuid: string;
   encryptedPassword: string;
-  /** The persona id, or `PRIMARY_ADDRESS_USER`. */
-  persona: string;
+  /** The profile id, or `PRIMARY_ADDRESS_USER` for the owner. */
+  profile: string;
 }
 
 interface AddressRow {
@@ -59,7 +60,7 @@ export class JellyfinAddressRepository {
       ? {
           uuid: row.uuid,
           encryptedPassword: row.encrypted_password,
-          persona: row.persona,
+          profile: row.persona,
         }
       : null;
     if (this.cache.size >= ADDRESS_CACHE_SIZE)
@@ -76,29 +77,26 @@ export class JellyfinAddressRepository {
   }
 
   /**
-   * Makes the stored addresses those of the configuration's primary user and
-   * hidden users. Takes the save's transaction, so a refused address refuses
-   * the save.
+   * Makes the stored addresses those of the configuration's owner and hidden
+   * profiles. Takes the save's transaction, so a refused address refuses the
+   * save.
    */
   static async syncForUuid(
     tx: DbDriver,
     uuid: string,
     encryptedPassword: string,
-    jellyfin: JellyfinSettings | undefined
+    profiles: Profile[]
   ): Promise<void> {
-    const primary = jellyfin?.primary;
-    const wanted = [
-      ...(primary?.address
-        ? [
-            {
-              id: PRIMARY_ADDRESS_USER,
-              name: primary.name || 'The primary user',
-              address: primary.address,
-            },
-          ]
-        : []),
-      ...(jellyfin?.personas ?? []).filter((p) => p.hidden && p.address),
-    ];
+    const wanted = profiles.flatMap((p) => {
+      if (!p.address || (!isOwner(p) && !p.hidden)) return [];
+      return [
+        {
+          id: isOwner(p) ? PRIMARY_ADDRESS_USER : p.id,
+          name: p.name || 'The owner',
+          address: p.address,
+        },
+      ];
+    });
     if (wanted.length) {
       const taken = await tx.query<{ code: string }>(
         sql`SELECT code FROM jellyfin_user_addresses
@@ -117,10 +115,10 @@ export class JellyfinAddressRepository {
     await tx.exec(
       sql`DELETE FROM jellyfin_user_addresses WHERE uuid = ${uuid}`
     );
-    for (const persona of wanted) {
+    for (const profile of wanted) {
       await tx.exec(
         sql`INSERT INTO jellyfin_user_addresses (code, uuid, persona, encrypted_password)
-            VALUES (${persona.address}, ${uuid}, ${persona.id}, ${encryptedPassword})`
+            VALUES (${profile.address}, ${uuid}, ${profile.id}, ${encryptedPassword})`
       );
     }
     this.forget(

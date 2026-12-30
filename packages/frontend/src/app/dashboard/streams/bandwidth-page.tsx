@@ -103,7 +103,7 @@ export function StreamsBandwidthPage() {
             <div
               className={cn(
                 'grid grid-cols-2 gap-3',
-                showPeriodTile ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+                showPeriodTile ? 'page-lg:grid-cols-4' : 'page-lg:grid-cols-3'
               )}
             >
               <Stat label="Total" value={formatBytes(d.total)} />
@@ -116,6 +116,13 @@ export function StreamsBandwidthPage() {
                     : undefined
                 }
               />
+              {(d.byTransport.torrent ?? 0) > 0 && (
+                <Stat
+                  label="Torrent"
+                  value={formatBytes(d.byTransport.torrent)}
+                  hint={formatPercent(d.byTransport.torrent / d.total)}
+                />
+              )}
               <Stat
                 label="Proxy"
                 value={formatBytes(d.byTransport.proxy ?? 0)}

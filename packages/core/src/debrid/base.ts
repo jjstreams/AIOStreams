@@ -2,6 +2,10 @@
 import { constants, ServiceId, Cache, appConfig } from '../utils/index.js';
 import { registerLockErrorClass } from '../utils/lock-error-registry.js';
 import { WD1_KEY_REGEX } from '../release-blocklist/keys.js';
+import {
+  BuiltinServiceIdSchema,
+  MediaInfoSourceSchema,
+} from '../db/schemas.js';
 
 type DebridErrorCode =
   | 'BAD_GATEWAY'
@@ -177,10 +181,13 @@ const DebridFileSchema = z.object({
   size: z.number(),
   mimeType: z.string().optional(),
   mediaInfo: z.record(z.string(), z.unknown()).optional(),
+  mediaInfoSource: MediaInfoSourceSchema.optional(),
   videoHash: z.string().optional(),
   link: z.string().optional(),
   path: z.string().optional(),
   index: z.number().optional(),
+  /** False for a file the service holds only part of. */
+  complete: z.boolean().optional(),
 });
 
 export type DebridFile = z.infer<typeof DebridFileSchema>;
@@ -204,6 +211,7 @@ export interface DebridDownload {
     | 'unknown'
     | 'uploading';
   files?: DebridFile[];
+  seeders?: number;
 }
 
 const TitleMetadataSchema = z.object({
@@ -247,14 +255,17 @@ const BaseFileInfoSchema = z.object({
 
 const TorrentInfoSchema = BaseFileInfoSchema.extend({
   downloadUrl: z.string().optional(),
-  hash: z.string(),
+  hash: z.string().optional(),
+  guid: z.string().optional(),
+  indexer: z.string().optional(),
   private: z.boolean().optional(),
   sources: z.array(z.string()),
   type: z.literal('torrent'),
 });
 
-const TorrentPlaybackInfoSchema =
-  BasePlaybackInfoSchema.merge(TorrentInfoSchema);
+const TorrentPlaybackInfoSchema = BasePlaybackInfoSchema.extend(
+  TorrentInfoSchema.shape
+).extend({ hash: z.string() });
 
 const UsenetInfoSchema = BaseFileInfoSchema.extend({
   hash: z.string(),
@@ -266,7 +277,9 @@ const UsenetInfoSchema = BaseFileInfoSchema.extend({
   type: z.literal('usenet'),
 });
 
-const UsenetPlaybackInfoSchema = BasePlaybackInfoSchema.merge(UsenetInfoSchema);
+const UsenetPlaybackInfoSchema = BasePlaybackInfoSchema.extend(
+  UsenetInfoSchema.shape
+);
 
 export const PlaybackInfoSchema = z.discriminatedUnion('type', [
   TorrentPlaybackInfoSchema,
@@ -279,7 +292,7 @@ export const FileInfoSchema = z.discriminatedUnion('type', [
 ]);
 
 export const ServiceAuthSchema = z.object({
-  id: z.enum(constants.BUILTIN_SUPPORTED_SERVICES),
+  id: BuiltinServiceIdSchema,
   credential: z.string(),
 });
 export type ServiceAuth = z.infer<typeof ServiceAuthSchema>;
@@ -316,9 +329,15 @@ export interface TorrentDebridService extends BaseDebridService {
     sid?: string,
     checkOwned?: boolean
   ): Promise<DebridDownload[]>;
+  /** A result's status known without asking the service. */
+  knownStatus?(torrent: {
+    hash?: string;
+    seeders?: number;
+    private?: boolean;
+  }): DebridDownload['status'] | undefined;
   listMagnets(): Promise<DebridDownload[]>;
   addMagnet(magnet: string): Promise<DebridDownload>;
-  addTorrent(torrent: string): Promise<DebridDownload>;
+  addTorrent(file: Buffer, name?: string): Promise<DebridDownload>;
   getMagnet?(magnetId: string): Promise<DebridDownload>;
   generateTorrentLink(link: string, clientIp?: string): Promise<string>;
   removeMagnet(magnetId: string): Promise<void>;

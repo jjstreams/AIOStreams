@@ -1,7 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Select } from '@aiostreams/ui/select';
-import { Switch } from '@aiostreams/ui/switch';
+import { Switch } from '@/components/switch';
 import { Button } from '@aiostreams/ui/button';
 import { currentHost } from '@/lib/hosts';
 import {
@@ -12,7 +12,6 @@ import {
 } from '@/lib/settings';
 import { downloadsHost, useDownloadFolder } from '@/lib/downloads';
 import { SettingsCard, SettingsRow } from './_components/settings-card';
-import { onDevice } from './_components/common';
 
 export function DownloadsSection() {
   const host = downloadsHost();
@@ -23,7 +22,7 @@ export function DownloadsSection() {
   const [wifiOnly, setWifiOnly] = useSetting(settings.downloads.wifiOnly);
   const button = 'w-full rounded-full sm:w-auto';
   return (
-    <SettingsCard description={onDevice()}>
+    <SettingsCard holds="local">
       {host?.folder && (
         <SettingsRow
           label={t`Folder`}
@@ -101,7 +100,7 @@ export function DownloadsSection() {
           onValueChange={setSubtitles}
         />
       )}
-      {currentHost().name === 'android-app' && (
+      {host?.wifiOnly && (
         <Switch
           side="right"
           label={t`Only on Wi-Fi`}

@@ -8,10 +8,13 @@ import { parseSubtitle, plainLines } from '@/lib/subtitles/cues';
 import { savedSubtitleDelay } from '@/lib/subtitles/delay';
 import { subtitleUrl, textSubtitles } from '@/lib/subtitles/tracks';
 import { SUBTITLE_LIFT_MS, subtitleHeight } from '@/lib/subtitles/style';
-import type { MediaStream, SourceInfo } from '@/lib/jellyfin/types';
+import type { MediaStream } from '@/lib/jellyfin/types';
+import { currentHost } from '@/lib/hosts';
 import { appLog } from '@/lib/hosts/shell/bridge';
+import { streamRows } from '@/lib/streams';
 import { useLatest } from '@/hooks/use-latest';
 import type { Chapter } from './chapters';
+import { useFailover, type Retry } from './failover';
 import { useLiveRecovery } from './live-recovery';
 import {
   initialState,
@@ -34,6 +37,7 @@ import type {
   StatsRow,
 } from './engine';
 import { usePlayheadWriter } from './playhead';
+import { shortOfTitle } from './sources';
 import { thumbnailFeed } from './thumbnails';
 import { chooseTracks, serverFacts, trackFacts } from './track-picks';
 import { createLive } from '@/lib/live-value';
@@ -50,17 +54,17 @@ const PLACING_MS = 3_000;
 
 function serverSubtitles(
   client: JellyfinClient,
-  source: SourceInfo,
+  streams: MediaStream[],
   ownSubtitles: boolean,
   urlOf?: (stream: MediaStream) => string | null
 ): ServerSubtitle[] {
-  return textSubtitles(source)
+  return streams
     .filter((s) => !ownSubtitles || s.IsExternal)
     .flatMap((stream, i) => {
       const url = urlOf ? urlOf(stream) : subtitleUrl(client, stream);
       const assUrl =
         !urlOf && stream.Codec === 'ass'
-          ? subtitleUrl(client, stream, { original: true })
+          ? subtitleUrl(client, stream, { format: 'original' })
           : null;
       return url
         ? [
@@ -99,6 +103,7 @@ const serverTrack = (s: ServerSubtitle): Track => ({
 });
 
 const STATS_MS = 1000;
+const STREAM_PAGE = 'stream';
 
 /**
  * One set of controls over an engine, with what every player shares. Each of
@@ -170,10 +175,16 @@ export function usePlayer(
   const [shownLift] = React.useState(() => createLive(0));
   const [savedFit] = useSetting(settings.video.fit);
   const fit = opts.fit ?? savedFit;
+  const { laterSubtitles } = opts;
   const servers = React.useMemo(
     () =>
-      serverSubtitles(client, source, !!engine.ownSubtitles, opts.subtitleUrl),
-    [client, source, engine, opts.subtitleUrl]
+      serverSubtitles(
+        client,
+        [...textSubtitles(source), ...(laterSubtitles ?? [])],
+        !!engine.ownSubtitles,
+        opts.subtitleUrl
+      ),
+    [client, source, laterSubtitles, engine, opts.subtitleUrl]
   );
   const latestServers = useLatest(servers);
   const fileFor = (from: number): EngineFile => ({
@@ -181,9 +192,10 @@ export function usePlayer(
     headers: opts.headers,
     startMs: from,
     paused: opts.startPaused,
+    preview: opts.preview,
     item: opts.item,
     source,
-    prefs: opts.prefs ?? {},
+    prefs: opts.prefs,
     subtitles: servers,
     subtitleDelayMs: live.current.subtitleDelayMs,
     volume: engine.ownVolume
@@ -243,6 +255,66 @@ export function usePlayer(
     positionMs: () => playhead.positionMs,
   });
 
+  const settingsPick = React.useRef<string | null>(null);
+  const pickTracks = (subtitleOnly = false) => {
+    const { tracks, audio, subtitle } = live.current;
+    const shown = shownSubtitle(tracks, subtitle, timing.retimed);
+    const picks = chooseTracks(
+      tracks,
+      latestServers.current,
+      audio,
+      latest.current.prefs,
+      latest.current.source,
+      !!engine.picksTracks
+    );
+    if (!subtitleOnly && picks.audio && picks.audio !== audio)
+      setAudio(picks.audio);
+    if (picks.subtitle !== shown) setSubtitle(picks.subtitle);
+    settingsPick.current = picks.subtitle;
+  };
+  // The settings may want one found later, unless the user picked another.
+  const addLater = useLatest(() => {
+    active.current.setSubtitles(servers);
+    const { loaded, tracks, subtitle } = live.current;
+    const shown = shownSubtitle(tracks, subtitle, timing.retimed);
+    if (loaded && shown === settingsPick.current) pickTracks(true);
+  });
+  React.useEffect(() => {
+    if (laterSubtitles?.length) addLater.current();
+  }, [laterSubtitles, addLater]);
+
+  const showFailure = (error: string, retry: Retry) => {
+    patch({ error });
+    setRetry({
+      label: retry.label,
+      run: () => {
+        restart();
+        retry.run();
+      },
+    });
+  };
+  const failover = useFailover(!liveSource, startMs, state, {
+    positionMs: () => playhead.positionMs,
+    load: (at) => {
+      restart();
+      engine.load(latestFile.current(at));
+    },
+    failed: showFailure,
+    cleared: () => {
+      patch({ error: null });
+      setRetry(undefined);
+    },
+    next: (at) => latest.current.onFailover?.(at) ?? Promise.resolve(false),
+  });
+  const runtimeMs = opts.runtimeMs ?? 0;
+  const clip =
+    !liveSource && state.loaded && shortOfTitle(state.durationMs, runtimeMs);
+  // With nothing to fail over to it plays on, as its notice says why.
+  React.useEffect(() => {
+    if (clip && settings.failover.enabled.read())
+      void latest.current.onFailover?.(startMs);
+  }, [clip, latest, startMs]);
+
   handle.current = (event) => {
     switch (event.type) {
       case 'state':
@@ -262,39 +334,35 @@ export function usePlayer(
           if (kept.audio) setAudio(kept.audio);
           return setSubtitle(kept.subtitle);
         }
-        const { tracks, audio, subtitle } = live.current;
-        const shown = shownSubtitle(tracks, subtitle, timing.retimed);
-        const picks = chooseTracks(
-          tracks,
-          latestServers.current,
-          { audio, subtitle: shown },
-          latest.current.prefs ?? {},
-          latest.current.source,
-          !!engine.picksTracks
-        );
-        if (picks.audio && picks.audio !== audio) setAudio(picks.audio);
-        if (picks.subtitle !== shown) setSubtitle(picks.subtitle);
-        return;
+        return pickTracks();
       }
       case 'ended': {
         if (recovery) return recovery.dropped('ended');
+        if (shortOfTitle(live.current.durationMs, runtimeMs))
+          return showFailure(
+            t({
+              comment: 'Follows "Playback failed:"',
+              message: 'the version played a short clip instead of the title',
+            }),
+            {
+              label: t`Try again`,
+              run: () => engine.load(latestFile.current(startMs)),
+            }
+          );
         const at = playhead.positionMs;
         if (live.current.durationMs - at <= EARLY_END_MS)
           return latest.current.onEnded();
-        patch({
-          error: t({
+        const resumeAt = clock(at);
+        return failover.failed(
+          t({
             comment: 'Follows "Playback failed:"',
             message: 'the stream ended early',
           }),
-        });
-        const resumeAt = clock(at);
-        return setRetry({
-          label: t`Resume from ${resumeAt}`,
-          run: () => {
-            restart();
-            engine.load(latestFile.current(at));
-          },
-        });
+          {
+            label: t`Resume from ${resumeAt}`,
+            run: () => engine.load(latestFile.current(at)),
+          }
+        );
       }
       case 'failed': {
         if (recovery && event.unsupported && !recovery.played)
@@ -302,17 +370,7 @@ export function usePlayer(
         // Another engine's offer comes first for a source that never played here.
         if (recovery && (!event.retry || recovery.played))
           return recovery.dropped(`failed: ${event.error}`);
-        patch({ error: event.error });
-        const again = event.retry;
-        return setRetry(
-          again && {
-            label: again.label,
-            run: () => {
-              restart();
-              again.run();
-            },
-          }
-        );
+        return failover.failed(event.error, event.retry);
       }
       case 'unplayable': {
         if (!chain[engineAt.current + 1]) return patch({ error: event.reason });
@@ -322,16 +380,15 @@ export function usePlayer(
         );
         const { positionMs } = event;
         const now = live.current;
-        carried.current =
-          positionMs !== undefined && now.loaded
-            ? { audio: now.audio, subtitle: now.subtitle }
-            : null;
+        // An engine can give up with a place before it ever loaded the version.
+        const played = positionMs !== undefined && now.loaded;
+        carried.current = played
+          ? { audio: now.audio, subtitle: now.subtitle }
+          : null;
         active.current.close();
         const next = use(engineAt.current + 1);
-        const file = latestFile.current(positionMs ?? startMs);
-        next.load(
-          positionMs === undefined ? file : { ...file, paused: now.paused }
-        );
+        const file = latestFile.current(played ? positionMs : startMs);
+        next.load(played ? { ...file, paused: now.paused } : file);
         if (now.rate !== 1) next.setRate?.(now.rate);
         return;
       }
@@ -444,7 +501,15 @@ export function usePlayer(
     patch({ muted });
   }, [engine, muted, patch]);
 
+  const { stream } = opts;
   React.useEffect(() => {
+    if (statsPage === STREAM_PAGE && stream) {
+      const stop = stream.stats((s) => statsRows.set(streamRows(s)));
+      return () => {
+        stop();
+        statsRows.set(undefined);
+      };
+    }
     const read = engine.stats?.read;
     if (!statsPage || !read) return;
     let stopped = false;
@@ -460,7 +525,7 @@ export function usePlayer(
       clearInterval(timer);
       statsRows.set(undefined);
     };
-  }, [engine, statsPage, statsRows]);
+  }, [engine, statsPage, statsRows, stream]);
 
   const [thumbnailsOn] = useSetting(settings.controls.thumbnails);
   const { pictures } = opts;
@@ -519,12 +584,19 @@ export function usePlayer(
     state: { ...state, subtitle: shown },
     playhead,
     audioTracks: tracks.filter((t) => t.type === 'audio').map(asTrack),
-    // The file's own, the server's, then any the user added.
     subtitleTracks: [
       ...subtitleTracks
         .filter((t) => !t.external)
-        .map((t) => ({ ...asTrack(t), file: true, facts: trackFacts(t) })),
-      ...servers.map((s) => ({ ...serverTrack(s), facts: serverFacts(s) })),
+        .map((t): Track => ({
+          ...asTrack(t),
+          origin: 'file',
+          facts: trackFacts(t),
+        })),
+      ...servers.map((s): Track => ({
+        ...serverTrack(s),
+        origin: 'server',
+        facts: serverFacts(s),
+      })),
       ...subtitleTracks
         .filter(
           (t) =>
@@ -532,7 +604,11 @@ export function usePlayer(
             !t.server &&
             !Object.values(retimed).some((c) => c.name === t.title)
         )
-        .map((t) => ({ ...asTrack(t), facts: trackFacts(t) })),
+        .map((t): Track => ({
+          ...asTrack(t),
+          origin: 'added',
+          facts: trackFacts(t),
+        })),
     ],
     subtitleText,
     subtitleLift: shownLift,
@@ -562,7 +638,9 @@ export function usePlayer(
       return text === null ? null : plainLines(parseSubtitle(text));
     },
     autoSync: timing.autoSync,
-    subtitleFiles: engine.subtitleFiles,
+    subtitleFiles: currentHost().noFilePicker
+      ? undefined
+      : engine.subtitleFiles,
     toggleFullscreen:
       engine.toggleFullscreen && (() => engine.toggleFullscreen!()),
     togglePictureInPicture:
@@ -573,11 +651,14 @@ export function usePlayer(
     },
     setFrame: engine.setFrame && ((frame) => engine.setFrame!(frame)),
     chapters: chapters?.length ? chapters : opts.chapters,
-    stats: stats && {
-      pages: stats.pages,
+    stats: (stats || stream) && {
+      pages: [
+        ...(stats?.pages ?? []),
+        ...(stream ? [{ id: STREAM_PAGE, label: t`Stream engine` }] : []),
+      ],
       page: statsPage,
       show: (page) => {
-        stats.draw?.(page);
+        stats?.draw?.(page === STREAM_PAGE ? null : page);
         setStatsPage(page);
       },
       rows: statsRows,

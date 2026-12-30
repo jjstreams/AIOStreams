@@ -156,4 +156,26 @@ describe('playback source attribution', () => {
       'https://cdn.example/f'
     );
   });
+
+  it('names the addon in an engine stream url without changing its kind', () => {
+    const decode = (url: string) =>
+      JSON.parse(
+        Buffer.from(/\/stream\/([^/?]+)/.exec(url)![1], 'base64url').toString()
+      );
+    for (const kind of ['usenet', 'torrent', 'qbittorrent']) {
+      const token = Buffer.from(
+        JSON.stringify({ kind, hash: 'abc', filename: 'file.mkv' })
+      ).toString('base64url');
+      const named = withUsenetStreamSource(
+        `https://aio.example/api/v1/engine/stream/${token}/file.mkv`,
+        'comet'
+      );
+      expect(decode(named)).toEqual({
+        kind,
+        hash: 'abc',
+        filename: 'file.mkv',
+        sourceAddon: 'comet',
+      });
+    }
+  });
 });

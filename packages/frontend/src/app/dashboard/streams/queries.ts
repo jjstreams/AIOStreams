@@ -8,7 +8,7 @@ import {
 } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 
-export type StreamTransport = 'usenet' | 'proxy';
+export type StreamTransport = 'usenet' | 'torrent' | 'proxy';
 
 export type StreamEndReason =
   | 'idle'

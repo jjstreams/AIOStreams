@@ -19,7 +19,7 @@ const router: Router = Router();
 const logger = createLogger('dashboard:streams');
 
 const WINDOWS: BandwidthWindow[] = ['24h', '7d', '30d'];
-const TRANSPORTS: StreamTransport[] = ['usenet', 'proxy'];
+const TRANSPORTS: StreamTransport[] = ['usenet', 'torrent', 'proxy'];
 
 function username(req: { user?: { username?: string } }): string {
   return req.user?.username ?? 'admin';

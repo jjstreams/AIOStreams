@@ -1,9 +1,9 @@
 import {
   BaseDebridAddon,
+  BaseDebridConfig,
   BaseDebridConfigSchema,
   SearchMetadata,
 } from '../base/debrid.js';
-import { z } from 'zod';
 import {
   createLogger,
   getTimeTakenSincePoint,
@@ -12,7 +12,7 @@ import {
 import { config as appConfig } from '../../config/index.js';
 import { createQueryLimit, titleContainsAirDate } from '../utils/general.js';
 import EztvAPI from './api.js';
-import { NZB, UnprocessedTorrent } from '../../debrid/utils.js';
+import { NZB, Torrent } from '../../debrid/utils.js';
 import {
   extractInfoHashFromMagnet,
   extractTrackersFromMagnet,
@@ -21,23 +21,19 @@ import {
 
 const logger = createLogger('eztv');
 
-export const EztvAddonConfigSchema = BaseDebridConfigSchema;
-
-export type EztvAddonConfig = z.infer<typeof EztvAddonConfigSchema>;
-
 /**
  * EZTV only supports TV series and can only be searched by IMDB ID.
  * Returns empty for movies and when IMDB ID or season/episode are missing.
  */
-export class EztvAddon extends BaseDebridAddon<EztvAddonConfig> {
+export class EztvAddon extends BaseDebridAddon<BaseDebridConfig> {
   readonly id = 'eztv';
   readonly name = 'EZTV';
   readonly version = '1.0.0';
   readonly logger = logger;
   readonly api: EztvAPI;
 
-  constructor(userData: EztvAddonConfig, clientIp?: string) {
-    super(userData, EztvAddonConfigSchema, clientIp);
+  constructor(userData: BaseDebridConfig, clientIp?: string) {
+    super(userData, BaseDebridConfigSchema, clientIp);
     this.api = new EztvAPI();
   }
 
@@ -45,9 +41,7 @@ export class EztvAddon extends BaseDebridAddon<EztvAddonConfig> {
     return [];
   }
 
-  protected async _searchTorrents(
-    parsedId: ParsedId
-  ): Promise<UnprocessedTorrent[]> {
+  protected async _searchTorrents(parsedId: ParsedId): Promise<Torrent[]> {
     if (parsedId.mediaType !== 'series') {
       logger.debug('EZTV only supports TV series, skipping for non-series');
       return [];
@@ -158,7 +152,7 @@ export class EztvAddon extends BaseDebridAddon<EztvAddonConfig> {
     });
 
     const seenTorrents = new Set<string>();
-    const torrents: UnprocessedTorrent[] = [];
+    const torrents: Torrent[] = [];
 
     for (const t of matchingTorrents) {
       const hash = validateInfoHash(

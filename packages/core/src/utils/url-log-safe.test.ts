@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 // Load the core entry point first; config.ts and the services import each other.
 import '../index.js';
-import { makeUrlLogSafe } from './http.js';
+import { makeUrlLogSafe } from './http/index.js';
 
 const CODE = 'a1b2c3d4e5';
 

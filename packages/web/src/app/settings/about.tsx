@@ -2,18 +2,19 @@ import { useQuery } from '@tanstack/react-query';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Button } from '@aiostreams/ui/button';
-import { Switch } from '@aiostreams/ui/switch';
+import { Switch } from '@/components/switch';
 import { useSession } from '@/lib/jellyfin/session';
 import { settings, useSetting } from '@/lib/settings';
 import { chooseUsageStats, usageStatsOffered } from '@/lib/usage-stats';
 import { usageStatsText } from '@/components/shell/usage-stats';
-import { currentHost } from '@/lib/hosts';
+import { currentHost, inBrowser } from '@/lib/hosts';
 import { useShellInfo, type ShellInfo } from '@/lib/hosts/shell';
 import { serverAddress } from '@/lib/jellyfin/servers';
+import { openLink } from '@/lib/links';
 import { useServerInfo } from '@/lib/jellyfin/server-info';
 import { LicensesSetting } from './_components/licenses';
 import { SettingsCard, SettingsRow } from './_components/settings-card';
-import { DOCS_URL, onDevice } from './_components/common';
+import { DOCS_URL } from './_components/common';
 
 const REPO_URL = 'https://github.com/Viren070/AIOStreams';
 
@@ -58,16 +59,14 @@ export function AboutSection() {
     [t`Web app`, __APP_COMMIT__],
     ...(shell
       ? ([
-          [
-            shell.platform === 'android' ? t`Android app` : t`Desktop app`,
-            shell.app,
-          ],
+          [currentHost().app?.label ?? shell.platform, shell.app],
           ...(shell.player && !shell.mpv
             ? [[t`Player`, shell.player]]
             : [
                 ['mpv', shell.mpv],
                 ['FFmpeg', shell.ffmpeg],
               ]),
+          ...(shell.engine ? [[t`Stream engine`, shell.engine]] : []),
         ] as [string, string | null][])
       : []),
   ];
@@ -81,7 +80,7 @@ export function AboutSection() {
             </span>
           </SettingsRow>
         ))}
-        {currentHost().name === 'browser' && (
+        {inBrowser() && (
           <SettingsRow
             label={t`Desktop app`}
             help={t`This web app with a player of its own, which plays what a browser can't, on Windows, Mac and Linux.`}
@@ -89,9 +88,7 @@ export function AboutSection() {
             <Button
               intent="gray-outline"
               className="w-full rounded-full sm:w-auto"
-              onClick={() =>
-                window.open(DESKTOP_DOWNLOAD_URL, '_blank', 'noopener')
-              }
+              onClick={() => openLink(DESKTOP_DOWNLOAD_URL)}
             >
               <Trans>Download</Trans>
             </Button>
@@ -102,7 +99,7 @@ export function AboutSection() {
             <Button
               intent="gray-outline"
               className="w-full rounded-full sm:w-auto"
-              onClick={() => window.open(link.url, '_blank', 'noopener')}
+              onClick={() => openLink(link.url)}
             >
               <Trans>Visit</Trans>
             </Button>
@@ -122,7 +119,7 @@ export function AboutSection() {
             <Button
               intent="gray-outline"
               className="w-full rounded-full sm:w-auto"
-              onClick={() => window.open(credit.url, '_blank', 'noopener')}
+              onClick={() => openLink(credit.url)}
             >
               <Trans>Visit</Trans>
             </Button>
@@ -137,11 +134,7 @@ export function AboutSection() {
 function UsageStatsCard() {
   const [on] = useSetting(settings.app.usageStats);
   return (
-    <SettingsCard
-      name="usage-stats"
-      title={t`Usage statistics`}
-      description={onDevice()}
-    >
+    <SettingsCard name="usage-stats" title={t`Usage statistics`} holds="local">
       <Switch
         side="right"
         label={t`Send usage statistics`}
@@ -177,7 +170,7 @@ function credits(
           },
         ]
       : []),
-    ...(shell?.platform === 'macos'
+    ...(currentHost().app?.system === 'macos'
       ? [
           {
             name: 'MPVKit',

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
  * reads of one playback into a single session and is the subject a per-stream
  * block is written against, so it must not vary between a player's requests.
  *
- * Transport-prefixed so a usenet and a proxy target can never collide.
+ * Transport-prefixed so targets of different transports can never collide.
  */
 export function usenetTargetKey(
   hash: string,
@@ -13,6 +13,10 @@ export function usenetTargetKey(
   innerPath?: string
 ): string {
   return `usenet:${hash}:${fileIndex ?? 'auto'}:${innerPath ?? ''}`;
+}
+
+export function torrentTargetKey(hash: string, fileIndex: number): string {
+  return `torrent:${hash.toLowerCase()}:${fileIndex}`;
 }
 
 /**

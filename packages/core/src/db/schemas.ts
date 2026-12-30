@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import * as constants from '../utils/constants.js';
 import { config } from '../config/index.js';
+import { MEDIA_INFO_BACKFILL_SOURCES } from '../config/schema/media-info.js';
 import { WD1_KEY_REGEX } from '../release-blocklist/keys.js';
 
 /**
@@ -54,9 +55,18 @@ function formatterTemplate() {
   });
 }
 
-const ServiceIds = z.enum(constants.SERVICES);
+export const ServiceIdSchema = z.enum(constants.SERVICES);
 
-const Resolutions = z.enum(constants.RESOLUTIONS);
+export const BuiltinServiceIdSchema = z.enum(
+  constants.BUILTIN_SUPPORTED_SERVICES
+);
+
+const ServiceIds = z.preprocess(
+  (id) => (typeof id === 'string' && constants.LEGACY_SERVICE_IDS[id]) || id,
+  ServiceIdSchema
+);
+
+export const Resolutions = z.enum(constants.RESOLUTIONS);
 
 const Qualities = z.enum(constants.QUALITIES);
 
@@ -96,6 +106,15 @@ export const FormatterTemplateShape = z.object({
   description: formatterTemplate(),
 });
 
+/** Something applied from elsewhere, with what the user said about its updates. */
+const AppliedEntry = z.object({
+  id: z.string(),
+  version: z.string(),
+  url: z.string().optional(),
+  dismissedVersion: z.string().optional(), // dismissed update notification up to this version
+  ignored: z.boolean().optional(), // permanently ignore all future update notifications
+});
+
 const Formatter = z.object({
   id: z.enum(constants.FORMATTERS),
   selectedSaved: z.string().optional(),
@@ -108,28 +127,22 @@ const Formatter = z.object({
     .optional(),
 });
 
-const CONFIG_UUID_SHAPE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export const PERSONA_PIN_PATTERN = /^\d{4,12}$/;
+export const PROFILE_PIN_PATTERN = /^\d{4,12}$/;
 const BCRYPT_HASH_PATTERN = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/;
 /** A plain PIN as entered, or the bcrypt hash it was saved as. */
-const PERSONA_LOCK_PATTERN = new RegExp(
-  `${PERSONA_PIN_PATTERN.source}|${BCRYPT_HASH_PATTERN.source}`
+const PROFILE_LOCK_PATTERN = new RegExp(
+  `${PROFILE_PIN_PATTERN.source}|${BCRYPT_HASH_PATTERN.source}`
 );
 
-export function isPersonaLockHash(value: string): boolean {
+export function isProfileLockHash(value: string): boolean {
   return BCRYPT_HASH_PATTERN.test(value);
 }
 
-/** A PIN's bcrypt hash; a plain PIN sent here is hashed when the config is saved. */
-const UserLockSchema = z
-  .string()
-  .regex(PERSONA_LOCK_PATTERN, 'A PIN must be 4 to 12 digits.')
-  .optional();
+const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const ConfigUuid = z.guid();
 
-/** The code of a user's own sign-in address, `/jellyfin/p/<address>`. */
-const UserAddressSchema = z
+/** The code of a profile's own sign-in address, `/jellyfin/p/<address>`. */
+const ProfileAddressSchema = z
   .string()
   .regex(
     /^[a-z0-9]{4,32}$/,
@@ -137,31 +150,85 @@ const UserAddressSchema = z
   )
   .optional();
 
-/** A user a Jellyfin client can sign in as. Shares the configuration's credential. */
-const JellyfinPersonaSchema = z.object({
+/** The first, with id `''`, is the owner. */
+const ProfileSchema = z.object({
   // Names the DB partition, so a rename must not touch it.
   id: z
     .string()
     .regex(
-      /^[a-z0-9][a-z0-9_-]{0,31}$/,
-      'Persona id must be 1-32 characters: lowercase letters, digits, "-" or "_", starting with a letter or digit.'
+      new RegExp(`^$|${ID_PATTERN.source}`),
+      'Profile id must be 1-32 characters: lowercase letters, digits, "-" or "_", starting with a letter or digit.'
     ),
-  name: z.string().min(1).max(32),
-  avatar: z.string().url().max(2048).optional(),
-  /** Variants applied while this persona is signed in, in this order. */
-  variants: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)).optional(),
-  /** `shared` reads and writes the account's rows, trackers included. */
-  history: z.enum(['own', 'shared']).default('own'),
-  /** Preset ids of the trackers it syncs with; absent is automatic. */
+  /** Required on every profile but the owner, which falls back to the addon name. */
+  name: z.string().min(1).max(32).optional(),
+  avatar: z.url().max(2048).optional(),
+  /** Variants applied while this profile is signed in, in this order. */
+  variants: z.array(z.string().regex(ID_PATTERN)).optional(),
+  /** `shared` reads and writes the owner's rows, trackers included. */
+  history: z.enum(['own', 'shared']).optional(),
+  /** Preset ids of the trackers it syncs with; absent is all for the owner, automatic for others. */
   trackers: z.array(z.string().min(1)).max(50).optional(),
-  /** Kept out of the picker and apart from the other users; still usable by name. */
+  /** Kept out of the picker and apart from the other profiles; still usable by name. */
   hidden: z.boolean().optional(),
-  /** The code of a hidden user's own sign-in address, `/jellyfin/p/<address>`. */
-  address: UserAddressSchema,
-  lock: UserLockSchema,
+  /** The owner's or a hidden profile's own sign-in address, where its PIN alone signs it in. */
+  address: ProfileAddressSchema,
+  /** A PIN's bcrypt hash; a plain PIN sent here is hashed when the config is saved. */
+  lock: z
+    .string()
+    .regex(PROFILE_LOCK_PATTERN, 'A PIN must be 4 to 12 digits.')
+    .optional(),
 });
 
-export type JellyfinPersona = z.infer<typeof JellyfinPersonaSchema>;
+export type Profile = z.infer<typeof ProfileSchema>;
+
+const ProfilesSchema = z.array(ProfileSchema).superRefine((profiles, ctx) => {
+  const issue = (message: string) => ctx.addIssue({ code: 'custom', message });
+  const others = profiles.filter((p) => p.id !== '');
+  const max = config.jellyfin.maxProfiles;
+  if (others.length > max) {
+    issue(
+      max === 0
+        ? 'This instance does not allow extra profiles.'
+        : `At most ${max} profiles besides the owner.`
+    );
+  }
+  if (profiles.some((p, i) => p.id === '' && i > 0)) {
+    issue('The owner must be the first profile.');
+  }
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  const addresses = new Set<string>();
+  for (const profile of profiles) {
+    const owner = profile.id === '';
+    if (ids.has(profile.id)) issue(`Duplicate profile id "${profile.id}".`);
+    ids.add(profile.id);
+    if (!owner && !profile.name) issue(`Profile "${profile.id}" needs a name.`);
+    if (owner && profile.history) {
+      issue('The owner keeps its own history.');
+    }
+    if (profile.history === 'shared' && profile.trackers) {
+      issue(
+        `${profile.name} shares the owner's history, so it uses the owner's trackers.`
+      );
+    }
+    if (profile.address) {
+      if (addresses.has(profile.address)) {
+        issue('Two profiles have the same sign-in address.');
+      }
+      addresses.add(profile.address);
+    }
+    if (!profile.name) continue;
+    const name = profile.name.trim().toLowerCase();
+    if (names.has(name)) {
+      issue(`Two profiles are called "${profile.name}".`);
+    }
+    names.add(name);
+    // It would shadow the configuration's own sign-in.
+    if (ConfigUuid.validate(profile.name)) {
+      issue(`Profile name "${profile.name}" looks like a configuration id.`);
+    }
+  }
+});
 
 /** No secret is stored: a key's token carries the credential itself. */
 const JellyfinApiKeySchema = z.object({
@@ -174,11 +241,11 @@ export type JellyfinApiKey = z.infer<typeof JellyfinApiKeySchema>;
 
 const MAX_JELLYFIN_API_KEYS = 10;
 
-const JellyfinSettingsFields = z.object({
+const JellyfinSettings = z.object({
   /** Resolve streams when an item is opened so clients can offer a version picker. Default on. */
   resolveOnOpen: z.boolean().optional(),
   /** Versions offered per item; the instance setting caps it. */
-  maxVersions: z.number().int().min(1).max(500).optional(),
+  maxVersions: z.int().min(1).max(500).optional(),
   /** Offer skip markers, when the instance has them enabled at all. Default on. */
   segments: z.boolean().optional(),
   /** Which markers to offer. Absent means all of them. */
@@ -186,76 +253,7 @@ const JellyfinSettingsFields = z.object({
   /** Send unaired episodes as missing, which clients won't offer to play. Default on. */
   markUnaired: z.boolean().optional(),
   /** Seconds a play waits for its version's tracks; absent uses the instance's. */
-  playWait: z.number().int().min(0).max(30).optional(),
-  /** The configuration's own user: the history its trackers sync with. */
-  primary: z
-    .object({
-      name: z.string().min(1).max(32).optional(),
-      avatar: z.string().url().max(2048).optional(),
-      /** Variants applied while the primary user is signed in, in this order. */
-      variants: z
-        .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/))
-        .optional(),
-      /** Preset ids of the trackers it syncs with; absent means all. */
-      trackers: z.array(z.string().min(1)).max(50).optional(),
-      /** Kept out of the picker; still signs in by name. */
-      hidden: z.boolean().optional(),
-      /** Its own sign-in address, where its PIN alone signs it in. */
-      address: UserAddressSchema,
-      lock: UserLockSchema,
-    })
-    .optional(),
-  personas: z
-    .array(JellyfinPersonaSchema)
-    .superRefine((personas, ctx) => {
-      const max = config.jellyfin.maxPersonas;
-      if (personas.length > max) {
-        ctx.addIssue({
-          code: 'custom',
-          message:
-            max === 0
-              ? 'This instance does not allow extra Jellyfin users.'
-              : `At most ${max} Jellyfin users per configuration.`,
-        });
-      }
-      const ids = new Set<string>();
-      const names = new Set<string>();
-      const addresses = new Set<string>();
-      for (const persona of personas) {
-        if (persona.address) {
-          if (addresses.has(persona.address)) {
-            ctx.addIssue({
-              code: 'custom',
-              message: 'Two users have the same sign-in address.',
-            });
-          }
-          addresses.add(persona.address);
-        }
-        if (ids.has(persona.id)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: `Duplicate persona id "${persona.id}".`,
-          });
-        }
-        ids.add(persona.id);
-        const name = persona.name.trim().toLowerCase();
-        if (names.has(name)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: `Duplicate persona name "${persona.name}".`,
-          });
-        }
-        names.add(name);
-        // A uuid-shaped name would shadow the configuration's own sign-in.
-        if (CONFIG_UUID_SHAPE.test(persona.name)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: `Persona name "${persona.name}" looks like a configuration id.`,
-          });
-        }
-      }
-    })
-    .optional(),
+  playWait: z.int().min(0).max(30).optional(),
   apiKeys: z
     .array(JellyfinApiKeySchema)
     .max(
@@ -275,28 +273,6 @@ const JellyfinSettingsFields = z.object({
       }
     })
     .optional(),
-});
-
-/** Per-configuration settings for the Jellyfin-compatible API. */
-const JellyfinSettings = JellyfinSettingsFields.superRefine((settings, ctx) => {
-  const primaryAddress = settings.primary?.address;
-  if (
-    primaryAddress &&
-    settings.personas?.some((p) => p.address === primaryAddress)
-  ) {
-    ctx.addIssue({
-      code: 'custom',
-      message: 'Two users have the same sign-in address.',
-    });
-  }
-  for (const persona of settings.personas ?? []) {
-    if (persona.history === 'shared' && persona.trackers) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `${persona.name} shares the primary user's history, so it uses the primary user's trackers.`,
-      });
-    }
-  }
 });
 
 export type JellyfinSettings = z.infer<typeof JellyfinSettings>;
@@ -354,26 +330,37 @@ const SizeFilterOptions = z.object({
 });
 
 const BitrateFilterOptions = z.object({
-  useMetadataRuntime: z.boolean().optional().default(true),
+  useMetadataRuntime: z.boolean().default(true),
   global: SizeFilter.optional(),
   resolution: z.partialRecord(Resolutions, SizeFilter).optional(),
 });
 
+/** Only false turns a capability off. */
+export const ServiceCapabilityToggles = z.partialRecord(
+  z.enum(constants.SERVICE_CAPABILITIES),
+  z.boolean()
+);
+
+export type ServiceCapabilityToggles = z.infer<typeof ServiceCapabilityToggles>;
+
 const ServiceSchema = z.object({
   id: ServiceIds,
   enabled: z.boolean().optional(),
-  credentials: z.record(z.string().min(1), z.string()),
+  credentials: z.record(z.string().min(1), z.union([z.string(), z.boolean()])),
+  capabilities: ServiceCapabilityToggles.optional(),
 });
 
 export type Service = z.infer<typeof ServiceSchema>;
 
-const ServiceList = z.array(ServiceSchema);
+export const MediaTypeSchema = z.enum(constants.TYPES);
+
+export const FailoverContentTypeSchema = z.enum(['usenet', 'debrid']);
+
+export type FailoverContentType = z.infer<typeof FailoverContentTypeSchema>;
 
 const ResourceSchema = z.enum(constants.RESOURCES);
 
 export type Resource = z.infer<typeof ResourceSchema>;
-
-const ResourceList = z.array(ResourceSchema);
 
 const AddonSchema = z.object({
   instanceId: z.string().min(1).optional(), // uniquely identifies the addon in a given list of addons
@@ -382,10 +369,10 @@ const AddonSchema = z.object({
     type: z.string(),
     options: z.record(z.string(), z.any()),
   }),
-  manifestUrl: z.string().url(),
+  manifestUrl: z.url(),
   enabled: z.boolean(),
-  resources: ResourceList.optional(),
-  mediaTypes: z.array(z.enum(constants.TYPES)).optional(),
+  resources: z.array(ResourceSchema).optional(),
+  mediaTypes: z.array(MediaTypeSchema).optional(),
   name: z.string(),
   identifier: z.string().optional(), // true identifier for generating IDs
   displayIdentifier: z.string().optional(), // identifier for display purposes
@@ -411,12 +398,8 @@ const PresetSchema = z.object({
 
 export type PresetObject = z.infer<typeof PresetSchema>;
 
-const PresetList = z.array(PresetSchema);
-
 export type Addon = z.infer<typeof AddonSchema>;
 export type Preset = z.infer<typeof PresetSchema>;
-
-const DeduplicatorKey = z.enum(constants.DEDUPLICATOR_KEYS);
 
 // deduplicator options.
 // can choose what keys to use for identifying duplicates.
@@ -438,7 +421,7 @@ const DeduplicatorOptions = z.object({
   multiGroupBehaviour: z
     .enum(['keep_all', 'aggressive', 'conservative'])
     .optional(),
-  keys: z.array(DeduplicatorKey).optional(),
+  keys: z.array(z.enum(constants.DEDUPLICATOR_KEYS)).optional(),
   cached: DeduplicatorMode.optional(),
   uncached: DeduplicatorMode.optional(),
   p2p: DeduplicatorMode.optional(),
@@ -492,6 +475,7 @@ const OptionDefinition = z.looseObject({
     'subsection',
     'custom-nntp-servers',
     'nab-endpoint',
+    'endpoint',
   ]),
   nab: z
     .object({
@@ -499,9 +483,11 @@ const OptionDefinition = z.looseObject({
       preset: z.string().min(1),
     })
     .optional(),
+  /** For 'endpoint': the builtin whose `/test` checks the sub-options' values. */
+  test: z.object({ builtin: z.string().min(1) }).optional(),
   oauth: z
     .object({
-      authorisationUrl: z.string().url(),
+      authorisationUrl: z.url(),
       oauthResultField: z.object({
         name: z.string().min(1),
         description: z.string().min(1),
@@ -517,7 +503,7 @@ const OptionDefinition = z.looseObject({
         value: z.any(),
         label: z.string().min(1),
         // for 'nab-endpoint': where this indexer shows the user their api key
-        apiKeyUrl: z.string().url().optional(),
+        apiKeyUrl: z.url().optional(),
       })
     )
     .optional(),
@@ -553,7 +539,7 @@ const OptionDefinition = z.looseObject({
           'github-sponsors',
           'donate',
         ]),
-        url: z.string().url(),
+        url: z.url(),
       })
     )
     .optional(),
@@ -569,7 +555,7 @@ const OptionDefinition = z.looseObject({
 export type Option = z.infer<typeof OptionDefinition>;
 
 const NameableRegex = z.object({
-  name: z.string().min(0),
+  name: z.string(),
   pattern: z.string().min(1),
 });
 
@@ -638,7 +624,7 @@ export const VariantSchema = z.object({
   id: z
     .string()
     .regex(
-      /^[a-z0-9][a-z0-9_-]{0,31}$/,
+      ID_PATTERN,
       'Variant id must be 1-32 characters: lowercase letters, digits, "-" or "_", starting with a letter or digit.'
     ),
   /** Display label only. Use `set addonName = ...` to rebrand in Stremio. */
@@ -693,17 +679,17 @@ export const HealthCheckSchema = z.object({
   id: z
     .string()
     .regex(
-      /^[a-z0-9][a-z0-9_-]{0,31}$/,
+      ID_PATTERN,
       'Health check id must be 1-32 characters: lowercase letters, digits, "-" or "_", starting with a letter or digit.'
     ),
   name: z.string().min(1).max(64).optional(),
-  url: z.string().url().max(2048),
+  url: z.url().max(2048),
   method: z.enum(['GET', 'HEAD']).optional(),
   expect: HealthCheckExpectSchema.optional(),
   /** Seconds a result is considered fresh. Clamped to the operator minimum. */
-  ttl: z.number().int().positive().optional(),
+  ttl: z.int().positive().optional(),
   /** Milliseconds. Clamped to the operator maximum. */
-  timeout: z.number().int().positive().optional(),
+  timeout: z.int().positive().optional(),
   /** Result when the check itself fails (timeout, DNS, refused URL). */
   onError: z.enum(['unhealthy', 'healthy']).optional(),
 });
@@ -719,7 +705,7 @@ const MergeStrategy = z.enum(['inherit', 'extend', 'override']);
 const BinaryMergeStrategy = z.enum(['inherit', 'override']);
 
 export const ParentConfigSchema = z.object({
-  uuid: z.string().uuid(),
+  uuid: z.guid(),
   password: z.string().min(1),
   mergeStrategies: z
     .object({
@@ -741,8 +727,13 @@ export const ParentConfigSchema = z.object({
 
 export type ParentConfig = z.infer<typeof ParentConfigSchema>;
 
+const optionalNonEmptyString = z
+  .string()
+  .transform((v) => v || undefined)
+  .optional();
+
 export const UserDataSchema = z.object({
-  uuid: z.string().uuid().optional(),
+  uuid: z.guid().optional(),
   parentConfig: ParentConfigSchema.optional(),
   variants: z
     .array(VariantSchema)
@@ -796,19 +787,13 @@ export const UserDataSchema = z.object({
   accessKey: z.string().optional(),
   ip: z.string().optional(),
   addonName: z.string().min(1).max(300).optional(),
-  addonLogo: z.string().url().optional(),
-  addonBackground: z.string().url().optional(),
+  addonLogo: z.url().optional(),
+  addonBackground: z.url().optional(),
   addonDescription: z.string().min(1).optional(),
-  appliedTemplates: z
-    .array(
-      z.object({
-        id: z.string(),
-        version: z.string(),
-        url: z.string().optional(),
-        dismissedVersion: z.string().optional(), // dismissed update notification up to this version
-        ignored: z.boolean().optional(), // permanently ignore all future update notifications
-      })
-    )
+  appliedTemplates: z.array(AppliedEntry).optional(),
+  /** Community formatters installed as saved formatters, for their updates. */
+  appliedFormatters: z
+    .array(AppliedEntry.extend({ saved: z.string() }))
     .optional(),
   excludedResolutions: z.array(Resolutions).optional(),
   includedResolutions: z.array(Resolutions).optional(),
@@ -850,16 +835,16 @@ export const UserDataSchema = z.object({
   includedRegexPatterns: z.array(z.string().min(1)).optional(),
   requiredRegexPatterns: z.array(z.string().min(1)).optional(),
   preferredRegexPatterns: z.array(NameableRegex).optional(),
-  syncedPreferredRegexUrls: z.array(z.string().url()).optional(),
-  syncedExcludedRegexUrls: z.array(z.string().url()).optional(),
-  syncedIncludedRegexUrls: z.array(z.string().url()).optional(),
-  syncedRequiredRegexUrls: z.array(z.string().url()).optional(),
-  syncedRankedRegexUrls: z.array(z.string().url()).optional(),
-  syncedPreferredStreamExpressionUrls: z.array(z.string().url()).optional(),
-  syncedExcludedStreamExpressionUrls: z.array(z.string().url()).optional(),
-  syncedIncludedStreamExpressionUrls: z.array(z.string().url()).optional(),
-  syncedRequiredStreamExpressionUrls: z.array(z.string().url()).optional(),
-  syncedRankedStreamExpressionUrls: z.array(z.string().url()).optional(),
+  syncedPreferredRegexUrls: z.array(z.url()).optional(),
+  syncedExcludedRegexUrls: z.array(z.url()).optional(),
+  syncedIncludedRegexUrls: z.array(z.url()).optional(),
+  syncedRequiredRegexUrls: z.array(z.url()).optional(),
+  syncedRankedRegexUrls: z.array(z.url()).optional(),
+  syncedPreferredStreamExpressionUrls: z.array(z.url()).optional(),
+  syncedExcludedStreamExpressionUrls: z.array(z.url()).optional(),
+  syncedIncludedStreamExpressionUrls: z.array(z.url()).optional(),
+  syncedRequiredStreamExpressionUrls: z.array(z.url()).optional(),
+  syncedRankedStreamExpressionUrls: z.array(z.url()).optional(),
   excludedReleaseGroups: z.array(z.string().min(1)).optional(),
   includedReleaseGroups: z.array(z.string().min(1)).optional(),
   requiredReleaseGroups: z.array(z.string().min(1)).optional(),
@@ -1032,18 +1017,9 @@ export const UserDataSchema = z.object({
   aioratingsApiKey: z.string().optional(),
   aioratingsProfileId: z.string().optional(),
   openposterdbApiKey: z.string().optional(),
-  openposterdbUrl: z.preprocess(
-    (v) => (v === '' ? undefined : v),
-    z.string().url().optional()
-  ),
-  openposterdbParameters: z.preprocess(
-    (v) => (v === '' ? undefined : v),
-    z.string().optional()
-  ),
-  customPosterUrl: z.preprocess(
-    (v) => (v === '' ? undefined : v),
-    z.string().optional()
-  ),
+  openposterdbUrl: optionalNonEmptyString.pipe(z.url().optional()),
+  openposterdbParameters: optionalNonEmptyString,
+  customPosterUrl: optionalNonEmptyString,
   posterService: z
     .enum([
       'rpdb',
@@ -1153,8 +1129,8 @@ export const UserDataSchema = z.object({
       singleStream: z.boolean().optional(),
     })
     .optional(),
-  services: ServiceList.optional(),
-  presets: PresetList,
+  services: z.array(ServiceSchema).optional(),
+  presets: z.array(PresetSchema),
   addonCategoryColors: z.record(z.string(), z.string()).optional(), // maps custom category name → colour key
   catalogModifications: z.array(CatalogModification).optional(),
   newCatalogsDisabled: z.array(z.string()).optional(), // addon instance ids whose catalogs start disabled until saved otherwise
@@ -1164,12 +1140,12 @@ export const UserDataSchema = z.object({
   cacheAndPlay: CacheAndPlaySchema.optional(),
 
   autoRemoveDownloads: z.boolean().optional(),
-  checkOwned: z.boolean().optional().default(true),
+  checkOwned: z.boolean().default(true),
   failover: z
     .object({
       enabled: z.boolean().optional(),
       /** Which result kinds may appear as failover targets. Default ['usenet']. */
-      contentTypes: z.array(z.enum(['usenet', 'debrid'])).optional(),
+      contentTypes: z.array(FailoverContentTypeSchema).optional(),
       /** Allow a click on one kind to fail over into a different kind. Default false. */
       allowCrossType: z.boolean().optional(),
       /** Max total failover attempts (after de-duplication) tried after the clicked item. */
@@ -1208,6 +1184,7 @@ export const UserDataSchema = z.object({
     })
     .optional(),
   jellyfin: JellyfinSettings.optional(),
+  profiles: ProfilesSchema.optional(),
   remuxDb: z
     .object({
       enabled: z.boolean().optional(),
@@ -1224,7 +1201,7 @@ export type UserData = z.infer<typeof UserDataSchema>;
 const strictManifestResourceSchema = z.object({
   name: z.string(),
   types: z.array(z.string()),
-  idPrefixes: z.array(z.string()).or(z.null()).optional(),
+  idPrefixes: z.array(z.string()).nullable().optional(),
 });
 
 export type StrictManifestResource = z.infer<
@@ -1239,10 +1216,10 @@ const ManifestResourceSchema = z.union([
 const ManifestExtraSchema = z.object({
   name: z.string().min(1),
   isRequired: z.boolean().optional(),
-  options: z.array(z.string().or(z.null())).or(z.null()).optional(),
+  options: z.array(z.string().nullable()).nullable().optional(),
   optionsLimit: z.number().min(1).optional(),
 });
-const ManifestCatalogSchema = z.object({
+const ManifestCatalogSchema = z.looseObject({
   type: z.string(),
   id: z.string().min(1),
   name: z.string().min(1),
@@ -1292,49 +1269,45 @@ export const WatchStateCapabilitySchema = z.looseObject({
 
 export type WatchStateCapability = z.infer<typeof WatchStateCapabilitySchema>;
 
-export const ManifestSchema = z
-  .object({
-    id: z.string().min(1),
-    name: z.string(),
-    description: z.string().optional(),
-    version: z.string(),
-    types: z.array(z.string()),
-    idPrefixes: z.array(z.string()).or(z.null()).optional(),
-    resources: z.array(ManifestResourceSchema),
-    catalogs: z.array(ManifestCatalogSchema).optional().default([]),
-    addonCatalogs: z.array(AddonCatalogDefinitionSchema).optional(),
-    background: z.string().or(z.null()).optional(),
-    logo: z.string().or(z.null()).optional(),
-    contactEmail: z.string().or(z.null()).optional(),
-    behaviorHints: z
-      .object({
-        adult: z.boolean().optional(),
-        p2p: z.boolean().optional(),
-        configurable: z.boolean().optional(),
-        configurationRequired: z.boolean().optional(),
-        epgProvider: z.boolean().optional(),
-        catchupDays: z.number().optional(),
-      })
-      .optional(),
-    // not part of the manifest scheme, but needed for stremio-addons.net
-    stremioAddonsConfig: z
-      .object({
-        issuer: z.string().min(1),
-        signature: z.string().min(1),
-      })
-      .optional(),
-  })
-  .passthrough();
+export const ManifestSchema = z.looseObject({
+  id: z.string().min(1),
+  name: z.string(),
+  description: z.string().optional(),
+  version: z.string(),
+  types: z.array(z.string()),
+  idPrefixes: z.array(z.string()).nullable().optional(),
+  resources: z.array(ManifestResourceSchema),
+  catalogs: z.array(ManifestCatalogSchema).default([]),
+  addonCatalogs: z.array(AddonCatalogDefinitionSchema).optional(),
+  background: z.string().nullable().optional(),
+  logo: z.string().nullable().optional(),
+  contactEmail: z.string().nullable().optional(),
+  behaviorHints: z
+    .object({
+      adult: z.boolean().optional(),
+      p2p: z.boolean().optional(),
+      configurable: z.boolean().optional(),
+      configurationRequired: z.boolean().optional(),
+      epgProvider: z.boolean().optional(),
+      catchupDays: z.number().optional(),
+    })
+    .optional(),
+  // not part of the manifest scheme, but needed for stremio-addons.net
+  stremioAddonsConfig: z
+    .object({
+      issuer: z.string().min(1),
+      signature: z.string().min(1),
+    })
+    .optional(),
+});
 
 export type Manifest = z.infer<typeof ManifestSchema>;
 
-export const SubtitleSchema = z
-  .object({
-    id: z.string().min(1),
-    url: z.string(),
-    lang: z.string().min(1),
-  })
-  .passthrough();
+export const SubtitleSchema = z.looseObject({
+  id: z.string().min(1),
+  url: z.string(),
+  lang: z.string().min(1),
+});
 
 export const SubtitleResponseSchema = z.object({
   subtitles: z.array(SubtitleSchema),
@@ -1365,9 +1338,9 @@ export const ReleaseKeySchema = z
   .catch(undefined);
 
 export const StreamSchema = z.looseObject({
-  url: z.string().or(z.null()).optional(),
-  nzbUrl: z.string().or(z.null()).optional(),
-  infoUrl: z.string().or(z.null()).optional(),
+  url: z.string().nullable().optional(),
+  nzbUrl: z.string().nullable().optional(),
+  infoUrl: z.string().nullable().optional(),
   releaseKey: ReleaseKeySchema,
   idMatched: z.boolean().optional(),
   servers: z.array(z.string().min(1)).nullable().optional(),
@@ -1378,17 +1351,17 @@ export const StreamSchema = z.looseObject({
   tarUrls: z.array(SourceSchema).nullable().optional(),
   ytId: z.string().nullable().optional(),
   infoHash: z.string().nullable().optional(),
-  fileIdx: z.number().or(z.null()).optional(),
+  fileIdx: z.number().nullable().optional(),
   externalUrl: z.string().nullable().optional(),
   name: z.string().nullable().optional(),
   title: z.string().nullable().optional(),
   description: z.string().nullable().optional(),
-  subtitles: z.array(SubtitleSchema).or(z.null()).optional(),
-  sources: z.array(z.string().min(1)).or(z.null()).optional(),
+  subtitles: z.array(SubtitleSchema).nullable().optional(),
+  sources: z.array(z.string().min(1)).nullable().optional(),
   behaviorHints: z
     .looseObject({
-      countryWhitelist: z.array(z.string().length(3)).or(z.null()).optional(),
-      notWebReady: z.boolean().or(z.null()).optional(),
+      countryWhitelist: z.array(z.string().length(3)).nullable().optional(),
+      notWebReady: z.boolean().nullable().optional(),
       bingeGroup: z.string().nullable().optional(),
       proxyHeaders: z
         .object({
@@ -1397,7 +1370,7 @@ export const StreamSchema = z.looseObject({
         })
         .optional(),
       videoHash: z.string().nullable().optional(),
-      videoSize: z.number().or(z.null()).optional(),
+      videoSize: z.number().nullable().optional(),
       filename: z.string().nullable().optional(),
     })
     .optional(),
@@ -1414,9 +1387,22 @@ export type Stream = z.infer<typeof StreamSchema>;
 /** Best-to-worst provenance tiers for ParsedFile.mediaInfoQuality. */
 export const MEDIA_INFO_QUALITY_TIERS = ['probe', 'indexer', 'addon'] as const;
 
+export const MediaInfoQualityTierSchema = z.enum(MEDIA_INFO_QUALITY_TIERS);
+export type MediaInfoQualityTier = z.infer<typeof MediaInfoQualityTierSchema>;
+
+export const MEDIA_INFO_SOURCES = [
+  'local',
+  ...MEDIA_INFO_BACKFILL_SOURCES,
+  'remote',
+  'stremthru-addon',
+] as const;
+
+export const MediaInfoSourceSchema = z.enum(MEDIA_INFO_SOURCES);
+export type MediaInfoSource = z.infer<typeof MediaInfoSourceSchema>;
+
 /** One probed audio or subtitle track; see ParsedMediaTrack in utils/media-info. */
 export const MediaTrackSchema = z.object({
-  index: z.number().int().nonnegative().optional(),
+  index: z.int().nonnegative().optional(),
   lang: z.string().optional(),
   codec: z.string().optional(),
   title: z.string().optional(),
@@ -1424,6 +1410,8 @@ export const MediaTrackSchema = z.object({
   tag: z.string().optional(),
   tags: z.array(z.string()).optional(),
   channels: z.string().optional(),
+  bitrate: z.number().optional(),
+  sampleRate: z.number().optional(),
   default: z.boolean().optional(),
   forced: z.boolean().optional(),
   commentary: z.boolean().optional(),
@@ -1442,12 +1430,16 @@ export const ParsedFileSchema = z.object({
   audioChannels: z.array(z.string()),
   visualTags: z.array(z.string()),
   audioTags: z.array(z.string()),
-  mediaInfoQuality: z.enum(MEDIA_INFO_QUALITY_TIERS).optional(),
+  mediaInfoQuality: MediaInfoQualityTierSchema.optional(),
+  mediaInfoSource: MediaInfoSourceSchema.optional(),
   languages: z.array(z.string()),
   subtitles: z.array(z.string()).optional(),
   audioTracks: z.array(MediaTrackSchema).optional(),
   subtitleTracks: z.array(MediaTrackSchema).optional(),
-  videoIndex: z.number().int().nonnegative().optional(),
+  videoIndex: z.int().nonnegative().optional(),
+  dvProfile: z.int().nonnegative().optional(),
+  dvCompatibilityId: z.int().nonnegative().optional(),
+  dvLevel: z.int().nonnegative().optional(),
   subbed: z.boolean().optional(),
   dubbed: z.boolean().optional(),
   title: z.string().optional(),
@@ -1531,7 +1523,7 @@ export const ParsedStreamSchema = z.object({
   folderName: z.string().optional(),
   service: z
     .object({
-      id: z.enum(constants.SERVICES),
+      id: ServiceIds,
       cached: z.boolean(),
     })
     .optional(),
@@ -1599,30 +1591,24 @@ export const ParsedStreams = z.array(ParsedStreamSchema);
 export type ParsedStream = z.infer<typeof ParsedStreamSchema>;
 export type ParsedStreams = z.infer<typeof ParsedStreams>;
 
-const TrailerSchema = z
-  .object({
-    source: z.string().optional(),
-    type: z.string().optional(),
-    name: z.string().nullish(),
-  })
-  .passthrough();
+const TrailerSchema = z.looseObject({
+  source: z.string().optional(),
+  type: z.string().optional(),
+  name: z.string().nullish(),
+});
 
-const MetaLinkSchema = z
-  .object({
-    name: z.string().min(1),
-    category: z.string().min(1),
-    url: z.string().url().or(z.string().startsWith('stremio:///')),
-  })
-  .passthrough();
+const MetaLinkSchema = z.looseObject({
+  name: z.string().min(1),
+  category: z.string().min(1),
+  url: z.url().or(z.string().startsWith('stremio:///')),
+});
 
 /** A certification a programme carries. */
-const ContentRatingSchema = z
-  .object({
-    value: z.string(),
-    system: z.string().nullish(),
-    icon: z.string().nullish(),
-  })
-  .passthrough();
+const ContentRatingSchema = z.looseObject({
+  value: z.string(),
+  system: z.string().nullish(),
+  icon: z.string().nullish(),
+});
 
 const ExternalIdsSchema = z.record(
   z.string(),
@@ -1657,9 +1643,14 @@ const CollectionSchema = z.object({
         type: z.string(),
         catalogId: z.string(),
         genre: z.string().nullish(),
+        name: z.string().nullish(),
       })
     )
     .nullish(),
+  layout: z.string().nullish(),
+  showAll: z.boolean().nullish(),
+  merge: z.string().nullish(),
+  shuffle: z.boolean().nullish(),
 });
 
 /** Documented in `reference/addon-protocol/metadata`. */
@@ -1669,6 +1660,7 @@ const metaExtensionFields = {
   tagline: z.string().nullish(),
   landscapePoster: z.string().nullish(),
   animatedPoster: z.string().nullish(),
+  backgroundVideo: z.string().nullish(),
   people: z.array(MetaPersonSchema).nullish(),
   certification: z.string().nullish(),
   certificationLocal: z.string().nullish(),
@@ -1700,91 +1692,84 @@ const metaExtensionFields = {
   credits: z.array(EntrySchema).nullish(),
 };
 
-const MetaVideoSchema = z
-  .object({
-    id: z.string(),
-    title: z.string().or(z.null()).optional(),
-    name: z.string().or(z.null()).optional(),
-    released: z.string().nullable().optional(),
-    thumbnail: z.string().or(z.null()).optional(),
-    streams: z.array(StreamSchema).or(z.null()).optional(),
-    available: z.boolean().or(z.null()).optional(),
-    episode: z.number().or(z.null()).optional(),
-    season: z.number().or(z.null()).optional(),
-    trailers: z.array(TrailerSchema).or(z.null()).optional(),
-    overview: z.string().or(z.null()).optional(),
-    // The video's own ids and credits, never the show's.
-    ids: ExternalIdsSchema.nullish(),
-    rating: z.number().or(z.string()).nullish(),
-    people: z.array(MetaPersonSchema).nullish(),
-    startTime: z.string().nullish(),
-    endTime: z.string().nullish(),
-    runtime: z.string().nullish(),
-    releaseInfo: z.string().nullish(),
-    genres: z.array(z.string()).nullish(),
-    cast: z.array(z.string()).nullish(),
-    directors: z.array(z.string()).nullish(),
-    links: z.array(MetaLinkSchema).nullish(),
-    // Some addons send a display string here.
-    ratings: z.array(ContentRatingSchema).nullish().catch(undefined),
-    filler: z.boolean().nullish(),
-    recap: z.boolean().nullish(),
-  })
-  .passthrough();
-
-const MetaParsedVideoSchema = MetaVideoSchema.extend({
-  streams: z.array(ParsedStreamSchema).or(z.null()).optional(),
+const MetaVideoSchema = z.looseObject({
+  id: z.string(),
+  title: z.string().nullable().optional(),
+  name: z.string().nullable().optional(),
+  released: z.string().nullable().optional(),
+  thumbnail: z.string().nullable().optional(),
+  streams: z.array(StreamSchema).nullable().optional(),
+  available: z.boolean().nullable().optional(),
+  episode: z.number().nullable().optional(),
+  season: z.number().nullable().optional(),
+  trailers: z.array(TrailerSchema).nullable().optional(),
+  overview: z.string().nullable().optional(),
+  // The video's own ids and credits, never the show's.
+  ids: ExternalIdsSchema.nullish(),
+  rating: z.number().or(z.string()).nullish(),
+  people: z.array(MetaPersonSchema).nullish(),
+  startTime: z.string().nullish(),
+  endTime: z.string().nullish(),
+  runtime: z.string().nullish(),
+  releaseInfo: z.string().nullish(),
+  genres: z.array(z.string()).nullish(),
+  cast: z.array(z.string()).nullish(),
+  directors: z.array(z.string()).nullish(),
+  links: z.array(MetaLinkSchema).nullish(),
+  // Some addons send a display string here.
+  ratings: z.array(ContentRatingSchema).nullish().catch(undefined),
+  filler: z.boolean().nullish(),
+  recap: z.boolean().nullish(),
 });
 
-export const MetaPreviewSchema = z
-  .object({
-    id: z.string().min(1),
-    type: z.string().min(1),
-    name: z.string().or(z.null()).optional(),
-    poster: z.string().or(z.null()).optional(),
-    posterShape: z
-      .enum(['square', 'poster', 'landscape', 'regular'])
-      .optional(),
-    // discover sidebar
-    //@deprecated use links instead
-    genres: z.array(z.string()).or(z.null()).optional(),
-    imdbRating: z.string().or(z.null()).or(z.number()).optional(),
-    releaseInfo: z.string().or(z.number()).or(z.null()).optional(),
-    //@deprecated
-    director: z
-      .union([z.array(z.string().or(z.null())), z.null(), z.string()])
-      .optional(),
-    //@deprecated
-    cast: z.array(z.string()).or(z.null()).optional(),
-    // background: z.string().min(1).optional(),
-    // logo: z.string().min(1).optional(),
-    description: z.string().or(z.null()).optional(),
-    trailers: z.array(TrailerSchema).or(z.null()).optional(),
-    links: z.array(MetaLinkSchema).or(z.null()).optional(),
-    // released: z.string().datetime().optional(),
-    ...metaExtensionFields,
-  })
-  .passthrough();
+const MetaParsedVideoSchema = MetaVideoSchema.extend({
+  streams: z.array(ParsedStreamSchema).nullable().optional(),
+});
+
+export const MetaPreviewSchema = z.looseObject({
+  id: z.string().min(1),
+  type: z.string().min(1),
+  name: z.string().nullable().optional(),
+  poster: z.string().nullable().optional(),
+  posterShape: z.enum(['square', 'poster', 'landscape', 'regular']).optional(),
+  // discover sidebar
+  //@deprecated use links instead
+  genres: z.array(z.string()).nullable().optional(),
+  imdbRating: z.string().or(z.number()).nullable().optional(),
+  releaseInfo: z.string().or(z.number()).nullable().optional(),
+  //@deprecated
+  director: z
+    .union([z.array(z.string().nullable()), z.null(), z.string()])
+    .optional(),
+  //@deprecated
+  cast: z.array(z.string()).nullable().optional(),
+  // background: z.string().min(1).optional(),
+  // logo: z.string().min(1).optional(),
+  description: z.string().nullable().optional(),
+  trailers: z.array(TrailerSchema).nullable().optional(),
+  links: z.array(MetaLinkSchema).nullable().optional(),
+  // released: z.string().datetime().optional(),
+  ...metaExtensionFields,
+});
 
 export const MetaSchema = MetaPreviewSchema.extend({
-  poster: z.string().or(z.null()).optional(),
-  background: z.string().or(z.null()).optional(),
-  logo: z.string().or(z.null()).optional(),
-  videos: z.array(MetaVideoSchema).or(z.null()).optional(),
-  runtime: z.coerce.string().or(z.null()).optional(),
-  language: z.string().or(z.null()).optional(),
-  country: z.string().or(z.null()).optional(),
-  awards: z.string().or(z.null()).optional(),
-  website: z.string().url().or(z.null()).optional(),
+  poster: z.string().nullable().optional(),
+  background: z.string().nullable().optional(),
+  logo: z.string().nullable().optional(),
+  videos: z.array(MetaVideoSchema).nullable().optional(),
+  runtime: z.coerce.string().nullable().optional(),
+  language: z.string().nullable().optional(),
+  country: z.string().nullable().optional(),
+  awards: z.string().nullable().optional(),
+  website: z.url().nullable().optional(),
   behaviorHints: z
-    .object({
-      defaultVideoId: z.string().or(z.null()).optional(),
+    .looseObject({
+      defaultVideoId: z.string().nullable().optional(),
       hasScheduledVideo: z.boolean().nullable().optional(),
       hasScheduledVideos: z.boolean().nullable().optional(),
     })
-    .passthrough()
     .optional(),
-}).passthrough();
+});
 
 export const ParsedMetaSchema = MetaSchema.extend({
   videos: z.array(MetaParsedVideoSchema).optional().nullable(),
@@ -1802,63 +1787,53 @@ export type CatalogResponse = z.infer<typeof CatalogResponseSchema>;
 export type Meta = z.infer<typeof MetaSchema>;
 export type MetaPreview = z.infer<typeof MetaPreviewSchema>;
 
-export const AddonCatalogSchema = z
-  .object({
-    transportName: z.literal('http'),
-    transportUrl: z.string().url(),
-    manifest: ManifestSchema,
-  })
-  .passthrough();
+export const AddonCatalogSchema = z.looseObject({
+  transportName: z.literal('http'),
+  transportUrl: z.url(),
+  manifest: ManifestSchema,
+});
 export const AddonCatalogResponseSchema = z.object({
   addons: z.array(AddonCatalogSchema),
 });
 export type AddonCatalogResponse = z.infer<typeof AddonCatalogResponseSchema>;
 export type AddonCatalog = z.infer<typeof AddonCatalogSchema>;
 
-export const ExtrasSchema = z
-  .object({
-    skip: z.coerce.number().optional(),
-    genre: z.string().optional(),
-    search: z.string().optional(),
-    date: z.string().optional(),
-    filename: z.string().optional(),
-    videoHash: z.string().optional(),
-    videoSize: z.coerce.number().optional(),
-  })
-  .passthrough();
+export const ExtrasSchema = z.looseObject({
+  skip: z.coerce.number().optional(),
+  genre: z.string().optional(),
+  search: z.string().optional(),
+  date: z.string().optional(),
+  filename: z.string().optional(),
+  videoHash: z.string().optional(),
+  videoSize: z.coerce.number().optional(),
+});
 export type Extras = z.infer<typeof ExtrasSchema>;
 
 export const AIOStream = StreamSchema.extend({
-  streamData: z
-    .object({
-      error: z
-        .object({
-          title: z.string().min(1),
-          description: z.string().min(1),
-        })
-        .optional(),
-      proxied: z.boolean().optional(),
+  streamData: ParsedStreamSchema.pick({
+    error: true,
+    proxied: true,
+    filename: true,
+    folderName: true,
+    service: true,
+    parsedFile: true,
+    message: true,
+    regexMatched: true,
+    rankedRegexesMatched: true,
+    regexScore: true,
+    keywordMatched: true,
+    rankedStreamExpressionsMatched: true,
+    streamExpressionScore: true,
+    seadex: true,
+    size: true,
+    folderSize: true,
+    indexer: true,
+    releaseKey: true,
+    duration: true,
+    library: true,
+  })
+    .extend({
       addon: z.string().optional(),
-      filename: z.string().optional(),
-      folderName: z.string().optional(),
-      service: z
-        .object({
-          id: z.enum(constants.SERVICES),
-          cached: z.boolean(),
-        })
-        .optional(),
-      parsedFile: ParsedFileSchema.optional(),
-      message: z.string().max(1000).optional(),
-      regexMatched: z
-        .object({
-          name: z.string().optional(),
-          pattern: z.string().min(1).optional(),
-          index: z.number(),
-        })
-        .optional(),
-      rankedRegexesMatched: z.array(z.string()).optional(),
-      regexScore: z.number().optional(),
-      keywordMatched: z.boolean().optional(),
       streamExpressionMatched: z
         .object({
           name: z.string().optional(),
@@ -1866,24 +1841,9 @@ export const AIOStream = StreamSchema.extend({
         })
         .or(z.number())
         .optional(),
-      rankedStreamExpressionsMatched: z
-        .array(z.string().min(1).optional())
-        .optional(),
-      streamExpressionScore: z.number().optional(),
-      seadex: z
-        .object({
-          isBest: z.boolean(),
-          isSeadex: z.boolean(),
-          method: z.enum(['hash', 'group']).optional(),
-        })
-        .optional(),
-      size: z.number().optional(),
-      folderSize: z.number().optional(),
       type: StreamTypes.optional(),
-      indexer: z.string().optional(),
       age: z.number().or(z.string()).optional(), // Age in hours since upload
-      nzbUrl: z.string().or(z.null()).optional(),
-      releaseKey: ReleaseKeySchema,
+      nzbUrl: z.string().nullable().optional(),
       torrent: z
         .object({
           infoHash: z.string().min(1).optional(),
@@ -1893,8 +1853,6 @@ export const AIOStream = StreamSchema.extend({
           private: z.boolean().optional(),
         })
         .optional(),
-      duration: z.number().optional(),
-      library: z.boolean().optional(),
       id: z.string().min(1).optional(),
     })
     .optional(),
@@ -1940,9 +1898,9 @@ const StatusResponseSchema = z.object({
   commit: z.string(),
   buildTime: z.string(),
   commitTime: z.string(),
-  users: z.number().or(z.null()),
+  users: z.number().nullable(),
   settings: z.object({
-    baseUrl: z.string().url().optional(),
+    baseUrl: z.url().optional(),
     addonName: z.string(),
     customHtml: z.string().optional(),
     featuredTemplateIds: z.array(z.string()).optional(),
@@ -1958,8 +1916,8 @@ const StatusResponseSchema = z.object({
         maxCatalogItems: z.number(),
         /** Catalogs shown as libraries, in the configuration's order. 0 = uncapped. */
         maxLibraries: z.number(),
-        /** Extra users a configuration may add beyond its primary user. */
-        maxPersonas: z.number(),
+        /** Profiles a configuration may add beyond its owner. */
+        maxProfiles: z.number(),
         /** Whether a user's PIN alone signs it in on a picker address. */
         pinSignIn: z.boolean().optional(),
         /** Digits a PIN needs to sign in without the password. */
@@ -1984,10 +1942,10 @@ const StatusResponseSchema = z.object({
     alternateDesign: z.boolean(),
     protected: z.boolean(),
     community: z.object({
-      formatters: z.enum(['off', 'open', 'approval']),
-      templates: z.enum(['off', 'open', 'approval']),
-      minAccountAge: z.number(),
+      url: z.string().nullable(),
     }),
+    /** Read by the community site to confirm who runs a listed instance. */
+    communityListing: z.string().optional(),
     oidc: z.object({
       enabled: z.boolean(),
       buttonLabel: z.string(),
@@ -2033,27 +1991,27 @@ const StatusResponseSchema = z.object({
     configSessionsEnabled: z.boolean(),
     forced: z.object({
       proxy: z.object({
-        enabled: z.boolean().or(z.null()),
-        id: z.string().or(z.null()),
-        url: z.string().or(z.null()),
-        publicUrl: z.string().or(z.null()),
-        publicIp: z.string().or(z.null()),
-        credentials: z.string().or(z.null()),
+        enabled: z.boolean().nullable(),
+        id: z.string().nullable(),
+        url: z.string().nullable(),
+        publicUrl: z.string().nullable(),
+        publicIp: z.string().nullable(),
+        credentials: z.string().nullable(),
         disableProxiedAddons: z.boolean(),
-        proxiedServices: z.array(z.string()).or(z.null()),
+        proxiedServices: z.array(z.string()).nullable(),
       }),
     }),
     defaults: z.object({
       proxy: z.object({
-        enabled: z.boolean().or(z.null()),
-        id: z.string().or(z.null()),
-        url: z.string().or(z.null()),
-        publicUrl: z.string().or(z.null()),
-        publicIp: z.string().or(z.null()),
-        credentials: z.string().or(z.null()),
-        proxiedServices: z.array(z.string()).or(z.null()),
+        enabled: z.boolean().nullable(),
+        id: z.string().nullable(),
+        url: z.string().nullable(),
+        publicUrl: z.string().nullable(),
+        publicIp: z.string().nullable(),
+        credentials: z.string().nullable(),
+        proxiedServices: z.array(z.string()).nullable(),
       }),
-      timeout: z.number().or(z.null()),
+      timeout: z.number().nullable(),
     }),
     presets: z.array(PresetMinimalMetadataSchema),
     services: z.partialRecord(
@@ -2062,8 +2020,10 @@ const StatusResponseSchema = z.object({
         id: z.enum(constants.SERVICES),
         name: z.string(),
         shortName: z.string(),
+        capabilities: z.array(z.enum(constants.SERVICE_CAPABILITIES)),
         knownNames: z.array(z.string()),
         signUpText: z.string(),
+        disabled: z.string().optional(),
         credentials: z.array(OptionDefinition),
       })
     ),
@@ -2084,26 +2044,22 @@ export type StatusResponse = z.infer<typeof StatusResponseSchema>;
 export type PresetMetadata = z.infer<typeof PresetMetadataSchema>;
 export type PresetMinimalMetadata = z.infer<typeof PresetMinimalMetadataSchema>;
 
-export const RPDBIsValidResponse = z.object({
+const IsValidResponseSchema = z.object({
   valid: z.boolean(),
 });
+
+export const RPDBIsValidResponse = IsValidResponseSchema;
 export type RPDBIsValidResponse = z.infer<typeof RPDBIsValidResponse>;
 
-export const OpenPosterDBIsValidResponse = z.object({
-  valid: z.boolean(),
-});
+export const OpenPosterDBIsValidResponse = IsValidResponseSchema;
 export type OpenPosterDBIsValidResponse = z.infer<
   typeof OpenPosterDBIsValidResponse
 >;
 
-export const TopPosterIsValidResponse = z.object({
-  valid: z.boolean(),
-});
+export const TopPosterIsValidResponse = IsValidResponseSchema;
 export type TopPosterIsValidResponse = z.infer<typeof TopPosterIsValidResponse>;
 
-export const AIOratingsIsValidResponse = z.object({
-  valid: z.boolean(),
-});
+export const AIOratingsIsValidResponse = IsValidResponseSchema;
 export type AIOratingsIsValidResponse = z.infer<
   typeof AIOratingsIsValidResponse
 >;
@@ -2114,24 +2070,21 @@ export const TemplateSchema = z.object({
       .string()
       .min(1)
       .max(100)
-      .optional()
-      .transform((val) => val ?? crypto.randomUUID()),
+      .default(() => crypto.randomUUID()),
     name: z.string().min(1).max(100), // name of the template
     description: z.string().min(1).max(1000), // description of the template
     author: z.string().min(1).max(20), // author of the template
     source: z
       .enum(['builtin', 'custom', 'external', 'community'])
-      .optional()
       .default('builtin'),
     version: z
       .stringFormat('semver', /^[0-9]+\.[0-9]+\.[0-9]+$/)
-      .optional()
       .default('1.0.0'),
     category: z.string().min(1).max(20), // category of the template
     tags: z.array(z.string().min(1).max(20)).max(5).optional(), // multi-tag; `category` stays as the single-tag fallback
     services: z.array(ServiceIds).optional(),
     serviceRequired: z.boolean().optional(), // whether a service is required for this template or not.
-    setToSaveInstallMenu: z.boolean().optional().default(true), // whether to set the menu to save-install after importing the template
+    setToSaveInstallMenu: z.boolean().default(true), // whether to set the menu to save-install after importing the template
     sourceUrl: z.url().optional(), // URL from which the template was imported (for auto-updates)
     inputs: z.array(OptionDefinition).optional(), // template-creator-defined options shown to the user before loading
     changelog: z

@@ -46,18 +46,11 @@ export interface UsenetStreamToken {
  * and must not be tamperable by clients.
  */
 export function encodeUsenetStreamToken(token: UsenetStreamToken): string {
-  const enc = encryptString(JSON.stringify(token));
+  const enc = encryptString(JSON.stringify({ kind: 'usenet', ...token }));
   if (!enc.success) {
     throw new Error('failed to encrypt usenet stream token');
   }
   return enc.data;
-}
-
-export function decodeUsenetStreamUrl(
-  url: string
-): UsenetStreamToken | undefined {
-  const token = /\/api\/v1\/usenet\/stream\/([^/?#]+)/.exec(url)?.[1];
-  return token ? decodeUsenetStreamToken(token) : undefined;
 }
 
 /** Inverse of {@link encodeUsenetStreamToken}. Returns undefined on failure. */
@@ -74,11 +67,11 @@ export function decodeUsenetStreamToken(
 }
 
 /**
- * Name the addon behind a native usenet stream URL. Any other URL, or one that
- * does not decode, is returned unchanged.
+ * Name the addon behind an engine stream URL, whose token keeps its kind. Any
+ * other URL, or one that does not decode, is returned unchanged.
  */
 export function withUsenetStreamSource(url: string, addon: string): string {
-  const match = /(\/api\/v1\/usenet\/stream\/)([^/?#]+)/.exec(url);
+  const match = /(\/api\/v1\/(?:engine|usenet)\/stream\/)([^/?#]+)/.exec(url);
   const token = match ? decodeUsenetStreamToken(match[2]) : undefined;
   if (!match || !token) return url;
   const start = match.index + match[1].length;

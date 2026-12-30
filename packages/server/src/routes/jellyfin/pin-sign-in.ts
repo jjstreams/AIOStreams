@@ -2,36 +2,31 @@ import { randomBytes } from 'node:crypto';
 import {
   config as appConfig,
   getTextHash,
-  PERSONA_PIN_PATTERN,
+  isOwner,
   PRIMARY_ADDRESS_USER,
+  PROFILE_PIN_PATTERN,
   verifyHash,
-  type JellyfinPersona,
   type PinOnlyClaim,
+  type Profile,
   type UserData,
 } from '@aiostreams/core';
-import {
-  accountLocked,
-  lockOf,
-  personaLocked,
-  pinOnlyClaim,
-  spendPinAttempt,
-} from './context.js';
+import { pinOnlyClaim, spendPinAttempt } from './context.js';
 import { attemptLimiter } from '../../middlewares/ratelimit.js';
 
-/** A picker address: the configuration it names, and on a user's own address that user. */
+/** A picker address: the configuration it names, and on a profile's own address that profile. */
 export interface PickerMount {
   uuid: string;
   encryptedPassword: string;
-  /** A persona id, or `PRIMARY_ADDRESS_USER` on the primary user's own address. */
-  persona?: string;
-  /** The code of a user's own address, lowercase. */
+  /** A profile id, or `PRIMARY_ADDRESS_USER` on the owner's own address. */
+  profile?: string;
+  /** The code of a profile's own address, lowercase. */
   address?: string;
 }
 
-/** The user a picker sign-in names: a persona, or the primary user for `null`. */
+/** The profile a picker sign-in names. */
 export interface PickerTarget {
   userData: UserData;
-  persona: JellyfinPersona | null;
+  profile: Profile;
 }
 
 /*
@@ -64,15 +59,15 @@ const ipAttempts = attemptLimiter(
   'jellyfin-pin-only-ip'
 );
 
-/** The primary user's own sign-in address. */
+/** The owner's own sign-in address. */
 export function isPrimaryAddress(mount: PickerMount | undefined): boolean {
-  return mount?.persona === PRIMARY_ADDRESS_USER;
+  return mount?.profile === PRIMARY_ADDRESS_USER;
 }
 
 /** Shorter PINs are too easy to guess once a picker address has leaked. */
 export function pinSignsInAlone(pin: string): boolean {
   return (
-    PERSONA_PIN_PATTERN.test(pin) &&
+    PROFILE_PIN_PATTERN.test(pin) &&
     pin.length >= appConfig.jellyfin.pinMinLength
   );
 }
@@ -87,7 +82,7 @@ const decoy = () =>
  * opens, so a refusal takes as long as a wrong PIN and tells nothing.
  */
 async function decoyCompare(pin: string): Promise<void> {
-  if (PERSONA_PIN_PATTERN.test(pin)) await verifyHash(pin, await decoy());
+  if (PROFILE_PIN_PATTERN.test(pin)) await verifyHash(pin, await decoy());
 }
 
 /**
@@ -97,7 +92,7 @@ async function decoyCompare(pin: string): Promise<void> {
 async function decoyAttempt(
   pin: string,
   client: string,
-  who: { uuid: string; persona: JellyfinPersona | null } | null
+  who: { uuid: string; profile: Profile } | null
 ): Promise<void> {
   await spendPinAttempt(ipAttempts, client, 'pin_client_hour', who);
   await decoyCompare(pin);
@@ -109,11 +104,11 @@ async function decoyAttempt(
  */
 async function takeAttempt(
   uuid: string,
-  persona: JellyfinPersona | null,
+  profile: Profile,
   client: string
 ): Promise<boolean> {
-  const key = `${uuid}:${persona?.id ?? ''}`;
-  const who = { uuid, persona };
+  const key = `${uuid}:${profile.id}`;
+  const who = { uuid, profile };
   return (
     (await spendPinAttempt(shortAttempts, key, 'pin_user_15m', who)) &&
     (await spendPinAttempt(dailyAttempts, key, 'pin_user_day', who)) &&
@@ -122,42 +117,40 @@ async function takeAttempt(
 }
 
 /**
- * Whether `pin` opens `persona` (the primary user for `null`) without the
- * password, counted in the PIN-only windows. `client` is the trusted client
+ * Whether `pin` opens `profile` without the password, counted in the PIN-only windows. `client` is the trusted client
  * address (`trustedClientKey`). Past a limit even the right PIN is refused
  * until that window ends.
  */
 export async function pinOnlyUnlocks(
   uuid: string,
-  userData: Pick<UserData, 'jellyfin'>,
-  persona: JellyfinPersona | null,
+  profile: Profile,
   pin: string,
   client: string
 ): Promise<boolean> {
-  const lock = lockOf(userData, persona);
+  const { lock } = profile;
   if (!lock) return false;
-  if (!(await takeAttempt(uuid, persona, client))) {
+  if (!(await takeAttempt(uuid, profile, client))) {
     await decoyCompare(pin);
     return false;
   }
-  if (!PERSONA_PIN_PATTERN.test(pin) || !(await verifyHash(pin, lock)))
+  if (!PROFILE_PIN_PATTERN.test(pin) || !(await verifyHash(pin, lock)))
     return false;
   // The right PIN is not a guess: the short window starts again and the day
   // keeps counting only wrong ones.
-  const key = `${uuid}:${persona?.id ?? ''}`;
+  const key = `${uuid}:${profile.id}`;
   await Promise.all([shortAttempts.reset(key), dailyAttempts.release(key)]);
   return true;
 }
 
-/** What a PIN-only sign-in hands its token: a primary user's claim, or none for a persona. */
+/** What a PIN-only sign-in hands its token: the owner's claim, or none for another profile. */
 export interface PinOnlyGrant {
   pinOnly: PinOnlyClaim | null;
 }
 
 /**
  * Whether `pin` alone signs `target` in on `mount`, whose credential stands in
- * for the password; null when it does not. The primary user holds the other
- * users, so it signs in this way only on its own address, and only with a
+ * for the password; null when it does not. The owner holds the other
+ * profiles, so it signs in this way only on its own address, and only with a
  * claim that scopes its session.
  */
 export async function pinOnlySignIn(
@@ -172,27 +165,19 @@ export async function pinOnlySignIn(
   const refuse = async () => {
     await decoyAttempt(pin, client, {
       uuid: mount.uuid,
-      persona: target.persona,
+      profile: target.profile,
     });
     return null;
   };
   let pinOnly: PinOnlyClaim | null = null;
-  if (target.persona) {
-    if (!personaLocked(target.persona)) return refuse();
-  } else {
-    if (!isPrimaryAddress(mount) || !accountLocked(target.userData))
-      return refuse();
-    // Without a claim the session would act for every user.
+  if (!target.profile.lock) return refuse();
+  if (isOwner(target.profile)) {
+    if (!isPrimaryAddress(mount)) return refuse();
+    // Without a claim the session would act for every profile.
     pinOnly = pinOnlyClaim(target.userData, pin);
     if (!pinOnly) return refuse();
   }
-  const opened = await pinOnlyUnlocks(
-    mount.uuid,
-    target.userData,
-    target.persona,
-    pin,
-    client
-  );
+  const opened = await pinOnlyUnlocks(mount.uuid, target.profile, pin, client);
   return opened ? { pinOnly } : null;
 }
 

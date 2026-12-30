@@ -48,6 +48,7 @@ vi.mock('./context.js', async (importOriginal) => {
 
 import {
   getTextHash,
+  ownerOf,
   PRIMARY_ADDRESS_USER,
   type UserData,
 } from '@aiostreams/core';
@@ -83,25 +84,23 @@ async function configWith(pin: string): Promise<UserData> {
   const lock = await getTextHash(pin);
   return {
     addonName: 'Household',
-    jellyfin: {
-      primary: { name: 'Owner', address: 'owner00001', lock },
-      personas: [
-        {
-          id: 'guest',
-          name: 'Guest',
-          history: 'own',
-          hidden: true,
-          address: 'guest00001',
-          lock,
-        },
-      ],
-    },
+    profiles: [
+      { id: '', name: 'Owner', address: 'owner00001', lock },
+      {
+        id: 'guest',
+        name: 'Guest',
+        history: 'own',
+        hidden: true,
+        address: 'guest00001',
+        lock,
+      },
+    ],
   } as unknown as UserData;
 }
 
-function mounted(uuid: string, userData: UserData, persona?: string) {
+function mounted(uuid: string, userData: UserData, profile?: string) {
   configs.set(`${uuid}|${ENC}`, userData);
-  return { uuid, encryptedPassword: ENC, persona };
+  return { uuid, encryptedPassword: ENC, profile };
 }
 
 beforeEach(() => {
@@ -115,7 +114,7 @@ describe('PIN-only sign-in length', () => {
     const userData = await configWith('1234');
     const mount = mounted(nextUuid(), userData, 'guest');
     const target = await pickerTarget(mount, '');
-    expect(target?.persona?.id).toBe('guest');
+    expect(target?.profile.id).toBe('guest');
     expect(await pinOnlySignIn(mount, target!, '1234')).toBe(true);
   });
 
@@ -177,10 +176,10 @@ describe('primary user on its own address', () => {
     settings.jellyfin.pinMinLength = 4;
     const userData = await configWith('4321');
     const mount = mounted(nextUuid(), userData, PRIMARY_ADDRESS_USER);
-    expect(pickerListed(mount, userData)).toEqual([null]);
+    expect(pickerListed(mount, userData).map((p) => p.id)).toEqual(['']);
     const target = await pickerTarget(mount, '');
     expect(target).not.toBeNull();
-    expect(target!.persona).toBeNull();
+    expect(target!.profile.id).toBe('');
     expect(await pinOnlySignIn(mount, target!, '4321')).toBe(true);
     expect(await pinOnlySignIn(mount, target!, '4322')).toBe(false);
   });
@@ -188,7 +187,7 @@ describe('primary user on its own address', () => {
   it('answers to its own name there and to no other user', async () => {
     const userData = await configWith('4321');
     const mount = mounted(nextUuid(), userData, PRIMARY_ADDRESS_USER);
-    expect((await pickerTarget(mount, 'owner'))?.persona).toBeNull();
+    expect((await pickerTarget(mount, 'owner'))?.profile.id).toBe('');
     expect(await pickerTarget(mount, 'Guest')).toBeNull();
   });
 
@@ -196,13 +195,13 @@ describe('primary user on its own address', () => {
     settings.jellyfin.pinMinLength = 4;
     const userData = await configWith('4321');
     const mount = mounted(nextUuid(), userData);
-    const target = { userData, persona: null };
+    const target = { userData, profile: ownerOf(userData) };
     expect(await pinOnlySignIn(mount, target, '4321')).toBe(false);
   });
 
   it('has no address once the configuration drops it', async () => {
     const userData = await configWith('4321');
-    delete userData.jellyfin!.primary!.address;
+    delete userData.profiles![0].address;
     const mount = mounted(nextUuid(), userData, PRIMARY_ADDRESS_USER);
     expect(pickerListed(mount, userData)).toEqual([]);
     expect(await pickerTarget(mount, '')).toBeNull();
@@ -257,7 +256,7 @@ describe('PIN-only and password sign-in count apart', () => {
     const target = (await pickerTarget(mount, ''))!;
     for (let i = 0; i < 6; i++) await pinOnlySignIn(mount, target, '9999');
     expect(await pinOnlySignIn(mount, target, '1234')).toBe(false);
-    expect(await userUnlocks(uuid, userData, null, '1234')).toBe(true);
+    expect(await userUnlocks(uuid, ownerOf(userData), '1234')).toBe(true);
   });
 });
 
@@ -289,18 +288,18 @@ describe('PIN-only grant for the primary user', () => {
   it('refuses the sign-in when no claim can be made', async () => {
     settings.jellyfin.pinMinLength = 4;
     const userData = await configWith('4321');
-    delete userData.jellyfin!.primary!.address;
+    delete userData.profiles![0].address;
     const mount = mounted(nextUuid(), userData, PRIMARY_ADDRESS_USER);
-    const target = { userData, persona: null };
+    const target = { userData, profile: ownerOf(userData) };
     expect(await grantFor(mount, target, '4321', 'client-noclaim')).toBeNull();
   });
 
-  it('hands a persona no claim', async () => {
+  it('hands another profile no claim', async () => {
     settings.jellyfin.pinMinLength = 4;
     const userData = await configWith('4321');
     const mount = mounted(nextUuid(), userData, 'guest');
     const target = (await pickerTarget(mount, ''))!;
-    const grant = await grantFor(mount, target, '4321', 'client-persona');
+    const grant = await grantFor(mount, target, '4321', 'client-profile');
     expect(grant).toEqual({ pinOnly: null });
   });
 });
@@ -373,10 +372,10 @@ describe('lockout log', () => {
     const userData = await configWith('1234');
     const uuid = nextUuid();
     for (let i = 0; i < 5; i++)
-      expect(await userUnlocks(uuid, userData, null, '9999')).toBe(false);
+      expect(await userUnlocks(uuid, ownerOf(userData), '9999')).toBe(false);
     expect(lockouts()).toEqual([]);
     for (let i = 0; i < 3; i++)
-      expect(await userUnlocks(uuid, userData, null, '1234')).toBe(false);
+      expect(await userUnlocks(uuid, ownerOf(userData), '1234')).toBe(false);
     expect(lockouts()).toEqual([
       { uuid, userId: expect.any(String), limit: 'password_user' },
     ]);

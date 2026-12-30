@@ -36,6 +36,7 @@ vi.mock('../db/repositories/stream-sessions.js', () => ({
 vi.mock('../utils/constants.js', () => ({
   AIOSTREAMS_SERVICE: 'aiostreams',
   BUILTIN_SERVICE: 'builtin',
+  QBITTORRENT_SERVICE: 'qbittorrent',
 }));
 vi.mock('../utils/auth.js', () => ({
   parseCredential: (value: string) => ({ username: value.split(':')[0] }),
@@ -268,6 +269,7 @@ describe('findConfigBan with streams outside the video', () => {
         { id: 'realdebrid', enabled: true, credentials: {} },
         { id: 'torbox', enabled: false, credentials: {} },
         { id: 'aiostreams', enabled: true, credentials: {} },
+        { id: 'qbittorrent', enabled: true, credentials: {} },
       ],
     } as unknown as ConfigIdentity;
     expect(findConfigBan('cfg-uuid', full, NOW)).toBeUndefined();

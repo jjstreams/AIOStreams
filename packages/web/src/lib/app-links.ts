@@ -9,6 +9,8 @@ import { plainId, type RemoteCommand } from './remote/commands';
 export type AppLink =
   | { kind: 'server'; address: string }
   | { kind: 'route'; path: string }
+  /** A video another app opened with this one, which plays in the player's place. */
+  | { kind: 'open'; path: string }
   | { kind: 'party'; invite: Invite }
   /** Item ids belong to one server, which `server` names. */
   | { kind: 'remote'; command: RemoteCommand; server?: string };
@@ -17,6 +19,9 @@ const LINK = /^aiostreams:\/\/([^/?#]+)(\/[^?#]*)?(?:\?([^#]*))?/i;
 
 export const playLink = (server: string, itemId: string, startMs: number) =>
   `aiostreams://play/${itemId}?server=${encodeURIComponent(server)}${startMs > 0 ? `&start=${startMs}` : ''}`;
+
+export const itemLink = (server: string, itemId: string) =>
+  `aiostreams://item/${itemId}?server=${encodeURIComponent(server)}`;
 
 function decode(value: string): string | null {
   try {
@@ -76,6 +81,20 @@ export function parseAppLink(raw: string): AppLink | null {
     }
     case 'search':
       return { kind: 'route', path: to.search(param(query, 'q') ?? undefined) };
+    case 'open': {
+      const url = param(query, 'url');
+      const start = Number(param(query, 'start'));
+      return url
+        ? {
+            kind: 'open',
+            path: to.link(url, {
+              name: param(query, 'name') ?? undefined,
+              startMs: start > 0 ? start : undefined,
+              request: param(query, 'request') ?? undefined,
+            }),
+          }
+        : null;
+    }
     case 'party': {
       const invite = parseInvite(raw);
       return invite ? { kind: 'party', invite } : null;

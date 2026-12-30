@@ -1,9 +1,9 @@
 import {
   BaseDebridAddon,
+  BaseDebridConfig,
   BaseDebridConfigSchema,
   SearchMetadata,
 } from '../base/debrid.js';
-import { z } from 'zod';
 import {
   createLogger,
   getTimeTakenSincePoint,
@@ -17,18 +17,14 @@ import TsukihimeAPI, {
   getTsukihimeUrl,
   getTsukihimeNzbUrl,
 } from './api.js';
-import { NZB, UnprocessedTorrent, hashNzbUrl } from '../../debrid/utils.js';
+import { NZB, Torrent, hashNzbUrl } from '../../debrid/utils.js';
 import { validateInfoHash } from '../utils/debrid.js';
 import { config as appConfig } from '../../config/index.js';
 import { createQueryLimit, getTitleLanguagesForUrl } from '../utils/general.js';
 
 const logger = createLogger('tsukihime');
 
-export const TsukihimeAddonConfigSchema = BaseDebridConfigSchema;
-
-export type TsukihimeAddonConfig = z.infer<typeof TsukihimeAddonConfigSchema>;
-
-export class TsukihimeAddon extends BaseDebridAddon<TsukihimeAddonConfig> {
+export class TsukihimeAddon extends BaseDebridAddon<BaseDebridConfig> {
   readonly id = 'tsukihime';
   readonly name = 'TsukiHime';
   readonly version = '1.0.0';
@@ -37,8 +33,8 @@ export class TsukihimeAddon extends BaseDebridAddon<TsukihimeAddonConfig> {
 
   private results?: Promise<TsukihimeTorrent[]>;
 
-  constructor(userData: TsukihimeAddonConfig, clientIp?: string) {
-    super(userData, TsukihimeAddonConfigSchema, clientIp);
+  constructor(userData: BaseDebridConfig, clientIp?: string) {
+    super(userData, BaseDebridConfigSchema, clientIp);
     this.api = new TsukihimeAPI();
   }
 
@@ -79,9 +75,7 @@ export class TsukihimeAddon extends BaseDebridAddon<TsukihimeAddonConfig> {
     return nzbs;
   }
 
-  protected async _searchTorrents(
-    parsedId: ParsedId
-  ): Promise<UnprocessedTorrent[]> {
+  protected async _searchTorrents(parsedId: ParsedId): Promise<Torrent[]> {
     if (this.getTorrentServices().length === 0) {
       return [];
     }
@@ -89,7 +83,7 @@ export class TsukihimeAddon extends BaseDebridAddon<TsukihimeAddonConfig> {
     const results = await this.getResults(parsedId);
 
     const seenTorrents = new Set<string>();
-    const torrents: UnprocessedTorrent[] = [];
+    const torrents: Torrent[] = [];
     for (const result of results) {
       const hash = validateInfoHash(result.hash);
       if (!hash) {

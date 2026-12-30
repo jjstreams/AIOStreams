@@ -1,5 +1,10 @@
 import React from 'react';
-import { BiCloudDownload, BiLayer, BiNetworkChart } from 'react-icons/bi';
+import {
+  BiCloudDownload,
+  BiLayer,
+  BiMagnet,
+  BiNetworkChart,
+} from 'react-icons/bi';
 import { Tooltip } from '@aiostreams/ui/tooltip';
 import { cn } from '@aiostreams/ui/core/styling';
 import type { LiveStreamSession, StreamTransport } from '../queries';
@@ -12,6 +17,11 @@ const TRANSPORTS: Record<
     label: 'Usenet',
     icon: BiCloudDownload,
     className: 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300',
+  },
+  torrent: {
+    label: 'Torrent',
+    icon: BiMagnet,
+    className: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
   },
   proxy: {
     label: 'Proxy',

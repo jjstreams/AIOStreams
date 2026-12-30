@@ -1,9 +1,9 @@
 import {
   BaseDebridAddon,
+  BaseDebridConfig,
   BaseDebridConfigSchema,
   SearchMetadata,
 } from '../base/debrid.js';
-import { z } from 'zod';
 import {
   createLogger,
   getTimeTakenSincePoint,
@@ -11,7 +11,7 @@ import {
 } from '../../utils/index.js';
 import { config as appConfig } from '../../config/index.js';
 import KnabenAPI, { KnabenCategory, knabenApiUrl } from './api.js';
-import { NZB, UnprocessedTorrent } from '../../debrid/utils.js';
+import { NZB, Torrent } from '../../debrid/utils.js';
 import {
   extractInfoHashFromMagnet,
   extractTrackersFromMagnet,
@@ -20,10 +20,6 @@ import {
 import { createQueryLimit, getTitleLanguagesForUrl } from '../utils/general.js';
 
 const logger = createLogger('knaben');
-
-export const KnabenAddonConfigSchema = BaseDebridConfigSchema;
-
-export type KnabenAddonConfig = z.infer<typeof KnabenAddonConfigSchema>;
 
 const BLACKLISTED_CATEGORIES = [
   KnabenCategory.AnimeLiterature,
@@ -64,15 +60,15 @@ const ANIME_CATEGORIES = [
   KnabenCategory.AnimeNonEnglishTranslated,
 ];
 
-export class KnabenAddon extends BaseDebridAddon<KnabenAddonConfig> {
+export class KnabenAddon extends BaseDebridAddon<BaseDebridConfig> {
   readonly id = 'knaben';
   readonly name = 'Knaben';
   readonly version = '1.0.0';
   readonly logger = logger;
   readonly api: KnabenAPI;
 
-  constructor(userData: KnabenAddonConfig, clientIp?: string) {
-    super(userData, KnabenAddonConfigSchema, clientIp);
+  constructor(userData: BaseDebridConfig, clientIp?: string) {
+    super(userData, BaseDebridConfigSchema, clientIp);
     this.api = new KnabenAPI();
   }
 
@@ -80,9 +76,7 @@ export class KnabenAddon extends BaseDebridAddon<KnabenAddonConfig> {
     return [];
   }
 
-  protected async _searchTorrents(
-    parsedId: ParsedId
-  ): Promise<UnprocessedTorrent[]> {
+  protected async _searchTorrents(parsedId: ParsedId): Promise<Torrent[]> {
     const queryLimit = createQueryLimit();
     let categories: number[] = [];
     const metadata = await this.getSearchMetadata();
@@ -136,7 +130,7 @@ export class KnabenAddon extends BaseDebridAddon<KnabenAddonConfig> {
       );
 
     const seenTorrents = new Set<string>();
-    const torrents: UnprocessedTorrent[] = [];
+    const torrents: Torrent[] = [];
     for (const hit of hits) {
       const hash = validateInfoHash(
         hit.hash ??
@@ -146,9 +140,6 @@ export class KnabenAddon extends BaseDebridAddon<KnabenAddonConfig> {
         logger.warn(
           `Knaben search hit has no hash or download url: ${JSON.stringify(hit)}`
         );
-        continue;
-      }
-      if (!hash && hit.link && !appConfig.builtins.knaben.downloadTorrents) {
         continue;
       }
       const key = hash ?? hit.link ?? '';

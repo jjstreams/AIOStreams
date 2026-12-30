@@ -7,6 +7,7 @@ declare global {
   namespace Express {
     interface Request {
       userData?: UserData;
+      setupKey?: string;
       userIp?: string;
       requestIp?: string;
       uuid?: string;
@@ -15,14 +16,14 @@ declare global {
       jf?: JellyfinRequestContext;
       jfClient?: ClientInfo;
       /** The configuration a picker address names. */
-      /** `persona` is set on a user's own sign-in address. */
+      /** `profile` is set on a profile's own sign-in address. */
       jfMount?: {
         uuid: string;
         encryptedPassword: string;
-        persona?: string;
-        /** The code of a user's own sign-in address, lowercase. */
+        profile?: string;
+        /** The code of a profile's own sign-in address, lowercase. */
         address?: string;
-        /** A sign-in address no user has; see `unknownAddressSignIn`. */
+        /** A sign-in address nobody has; see `unknownAddressSignIn`. */
         unknown?: true;
       };
     }

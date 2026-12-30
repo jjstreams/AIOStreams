@@ -1,5 +1,292 @@
 # Changelog
 
+## [0.33.0](https://github.com/Viren070/AIOStreams/compare/desktop-v0.32.1...desktop-v0.33.0) (2026-12-25)
+
+
+### Features
+
+* **web:** add a TV layout setting ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** add Hidden page names to the TV rail ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** add Khmer to the audio and subtitle languages ([#2259](https://github.com/Viren070/AIOStreams/issues/2259)) ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** add SenPlayer and VidHub to the link players ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** bind a gamepad's View, Menu and triggers to Search, play or pause and chapters ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** draw the docked player's video beneath the page ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** group the player's subtitles by language ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** hold the splash until the first page's skeletons and pictures are done ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** move Back to the page's header before the navigation ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** pick a page's catalog or group from its title, with its controls in one bar ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** pick a range of a show's episodes to download ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** show the current time on the guide's now line ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+
+
+### Bug Fixes
+
+* **desktop:** fill the screen when maximized over an auto-hidden taskbar ([7cde905](https://github.com/Viren070/AIOStreams/commit/7cde90513382336b64c2b4ab52c737b28babb539))
+* **desktop:** retry a download's subtitles and artwork only twice ([9a96729](https://github.com/Viren070/AIOStreams/commit/9a96729c87c63b43870b1ada62037617e58ae495))
+* **desktop:** zoom the TV layout to fit 1280x720 ([4560905](https://github.com/Viren070/AIOStreams/commit/4560905e39cf0c5c1ef80ea9183c27347981c0a8))
+* **web:** ask for a GPU adapter before playing with WebGPU ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** bring the player's controls up with Up and Down in the TV layout ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** centre the icons in the TV rail ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** default the offline cache to 50 MB on TVs ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** fail over from a version far shorter than its title ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** fall back to a page's start when its remembered place has gone ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** focus the player control used last when the controls come back ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** give focus back from a calendar day's list, and close it on a pick ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** go from a tab to its panel's first control ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** grow option menus past their anchor and across a phone's width ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** hold a title page's lower part until its full copy arrives ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** hold chapter pictures back only while the scrub strip is missing some ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** keep an opened card open under its menu, and open it once whole ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** keep the read gap for embedded subtitles while the clock is stopped ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** keep the versions list while its dialog closes ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** keep up and down inside a tab's panel while it has anything that way ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** leave out a download's time left under a minute ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** leave out the file pickers on TVs without one ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** leave out the title page's link divider when no links show ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** leave the player's controls hidden when a key skips a segment ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** let a long option list fill its menu ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** let focus stop at a row still loading ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** let left and right leave a field from its text's ends in the TV layout ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** list a single version too when Play lists versions ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** make Activity's tiles one stop on a TV ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** make the settings tab list vertical, without wrapping ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** make the statistics button a toggle when there's one page ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** mark the navigation entry a linked page came from ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** move between the seek bar and the next-episode card with Up and Down ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** move side panels in by the safe area ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** move up or down out of a tab list only to what's in line ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** only look for desktop players when the app can launch them ([#2272](https://github.com/Viren070/AIOStreams/issues/2272)) ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** open a Live TV view on the playing channel ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** open a version that never loaded as it first would on the next engine ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** open an app link to the page shown in its place ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** pick subtitles by their default and forced flags where the page picks tracks ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** pick subtitles from the user's settings on every engine ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** play a programme's channel live when its catch-up ends while still on air ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** play on past a playlist title with nothing to play ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** press one arrow per stick push, along its larger axis ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** put back the lines of a WireGuard file typed on one line ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** put woken player controls away first on Back, except a keyboard's Escape ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** remember track picks per movie ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** return Back from the TV rail to where Left came from ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** scroll the open dialog on up and down when focus is outside it ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** scroll the settings tabs and content in their own panes ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** send the subtitle font to the renderer's libass canvas ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** send the TV home screen's list only while signed in ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** show a link's address and QR code on TVs without a browser ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** show the crash dialog before signing in ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** show the player settings each app declares ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** skip the artwork fade for images a card showed before ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** start a focus move from a scrolled-out item at its scroller's edge ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** start a player link's query at its first remaining parameter ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** take a link's container from its address ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** toggle play on Space on the seek bar ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** translate placeholder episode and season names, series status and time left ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** wait for a title's details when its row copy lists no trailers ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** wrap the filter bar and give its tabs their own row on phones ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+
+
+### Performance Improvements
+
+* **web:** draw fewer cards in rows on TVs ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+* **web:** render what is under a title's header after it ([3374d51](https://github.com/Viren070/AIOStreams/commit/3374d5123bf1cbfc0aa79c5266353211620ec6a2))
+
+## [0.32.1](https://github.com/Viren070/AIOStreams/compare/desktop-v0.32.0...desktop-v0.32.1) (2026-12-15)
+
+
+### Features
+
+* **web:** hide player controls on mouse leave ([#2134](https://github.com/Viren070/AIOStreams/issues/2134)) ([a0e53c7](https://github.com/Viren070/AIOStreams/commit/a0e53c7f5da6645375144673588a7d432f3e846a))
+
+
+### Bug Fixes
+
+* **web:** read only gamepads in the standard mapping ([a0e53c7](https://github.com/Viren070/AIOStreams/commit/a0e53c7f5da6645375144673588a7d432f3e846a))
+* **web:** turn off the player buttons' tooltips on TVs ([a0e53c7](https://github.com/Viren070/AIOStreams/commit/a0e53c7f5da6645375144673588a7d432f3e846a))
+* **web:** unload the page's video when its player closes with the page ([a0e53c7](https://github.com/Viren070/AIOStreams/commit/a0e53c7f5da6645375144673588a7d432f3e846a))
+* **web:** wait a second before searching for what is typed ([a0e53c7](https://github.com/Viren070/AIOStreams/commit/a0e53c7f5da6645375144673588a7d432f3e846a))
+* **web:** wait only for the title's own refetch after an edit ([a0e53c7](https://github.com/Viren070/AIOStreams/commit/a0e53c7f5da6645375144673588a7d432f3e846a))
+
+## [0.32.0](https://github.com/Viren070/AIOStreams/compare/desktop-v0.31.0...desktop-v0.32.0) (2026-12-12)
+
+
+### Bug Fixes
+
+* **android:** keep the swiped brightness until the playback closes ([1f714a1](https://github.com/Viren070/AIOStreams/commit/1f714a141042db55df15908be091a70103edf3d8))
+* **web:** report the stop at the end when moving on past the prompt ([1f714a1](https://github.com/Viren070/AIOStreams/commit/1f714a141042db55df15908be091a70103edf3d8))
+* **web:** use the season pills' carousel for the quick filter row ([1f714a1](https://github.com/Viren070/AIOStreams/commit/1f714a141042db55df15908be091a70103edf3d8))
+
+
+### Performance Improvements
+
+* update aiostreams-engine to v1.2.9 ([3c17e08](https://github.com/Viren070/AIOStreams/commit/3c17e08fb8c8d28d17bb68ec544897b9c072c5e7))
+
+
+### Miscellaneous Chores
+
+* **l10n:** update Vietnamese translation ([1f714a1](https://github.com/Viren070/AIOStreams/commit/1f714a141042db55df15908be091a70103edf3d8))
+
+## [0.31.0](https://github.com/Viren070/AIOStreams/compare/desktop-v0.30.0...desktop-v0.31.0) (2026-12-10)
+
+
+### Features
+
+* **web:** add a custom subtitle font file ([ddaa61f](https://github.com/Viren070/AIOStreams/commit/ddaa61f7b4e647999ee9ac82d55aaad28cebe0aa))
+
+
+### Bug Fixes
+
+* **desktop:** default image-subs-hdr-peak to sdr on Windows ([6bfb669](https://github.com/Viren070/AIOStreams/commit/6bfb669c53871686bf7853fde3d88751e9f807e7))
+* **web:** sign in as the primary after the hand-off PIN prompt ([fd17e45](https://github.com/Viren070/AIOStreams/commit/fd17e45707d8051a4a2962e351aedae1261bc767))
+
+
+### Performance Improvements
+
+* update aiostreams-engine to v1.2.8 ([5c2b2ac](https://github.com/Viren070/AIOStreams/commit/5c2b2ac10d754ea0a6ee4a27db75485297a509d4))
+
+## [0.30.0](https://github.com/Viren070/AIOStreams/compare/desktop-v0.29.1...desktop-v0.30.0) (2026-12-09)
+
+
+### Features
+
+* **web:** add CSS from the community site or an address ([b666e2a](https://github.com/Viren070/AIOStreams/commit/b666e2aafea18e045bae1adb8c4d069d16140d85))
+* **web:** add Drop show to the menu of next up's episodes ([b666e2a](https://github.com/Viren070/AIOStreams/commit/b666e2aafea18e045bae1adb8c4d069d16140d85))
+* **web:** link quick filter packs and add packs from the community site ([b666e2a](https://github.com/Viren070/AIOStreams/commit/b666e2aafea18e045bae1adb8c4d069d16140d85))
+* **web:** merge continue watching and next up by default ([b666e2a](https://github.com/Viren070/AIOStreams/commit/b666e2aafea18e045bae1adb8c4d069d16140d85))
+
+
+### Bug Fixes
+
+* **desktop:** keep the mouse's back and forward buttons from the page on Linux ([#2033](https://github.com/Viren070/AIOStreams/issues/2033)) ([bac31be](https://github.com/Viren070/AIOStreams/commit/bac31be009a3197bca63d7513dca31a601b58652))
+
+## [0.29.1](https://github.com/Viren070/AIOStreams/compare/desktop-v0.29.0...desktop-v0.29.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **web:** drop fuzzy entries when loading catalogs ([4048156](https://github.com/Viren070/AIOStreams/commit/4048156153246c40e38ddb268b2d9475d6b45a45))
+
+## [0.29.0](https://github.com/Viren070/AIOStreams/compare/desktop-v0.28.0...desktop-v0.29.0) (2026-12-04)
+
+
+### Features
+
+* **android:** add an entry for videos other apps open ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** add a player page for links typed into search ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** add a tiny subtitle size ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** add an account menu to the top bar ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** add usenet rows to the stream engine stats page ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** default the artwork background to every page ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** fail over to the next version when one fails or stalls ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** play file paths typed into search ([1d1de5c](https://github.com/Viren070/AIOStreams/commit/1d1de5c21dd8a8b62cce015f3ff8092390f7578c))
+* **web:** play links in the playback session ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** shrink picture subtitles with the sizes below normal ([02b62e0](https://github.com/Viren070/AIOStreams/commit/02b62e0b9c2f69738b44a55d743ef20386f60db9))
+* **web:** start the versions after a slow link beside it ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** stream torrent versions with the apps' engine ([f5abe6a](https://github.com/Viren070/AIOStreams/commit/f5abe6ad9111c8363e559256b5b6b39a2ded2fdd))
+* **web:** stream usenet versions with the apps' engine ([0d99cf0](https://github.com/Viren070/AIOStreams/commit/0d99cf06981936a258e9fb0e27dda42febb137ce))
+
+
+### Bug Fixes
+
+* **desktop:** add the /lib GBM and DRI driver folders to the AppImage's environment ([0538179](https://github.com/Viren070/AIOStreams/commit/05381796c8b04037d892d8795e7a4a25eee0482c))
+* **desktop:** send player-ended for a load the app refuses ([f9c8a9a](https://github.com/Viren070/AIOStreams/commit/f9c8a9a0b73cb699c82d1da0c003be9b54067ea8))
+* **ui:** write a duration in weeks only when it is whole weeks ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **usenet:** update the engine to v1.2.1 ([f88e97a](https://github.com/Viren070/AIOStreams/commit/f88e97a0beb6f35b94a326be4d75e5bb767e7291))
+* **web:** fade the overview banner's art with a mask ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** look up Live TV's controls within its own page ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** move Down from the Live TV group picker into the channels ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** move Left from the Live TV group picker to the own groups ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** pass the playback prefs to trailer previews ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** read the video clock when frame callbacks stall ([#2003](https://github.com/Viren070/AIOStreams/issues/2003)) ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** show the app's picture-in-picture view on the link page ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** show the floating window buttons only under modals and drawers ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+
+
+### Performance Improvements
+
+* **desktop:** create mpv's render context on Linux when a file loads ([5453b56](https://github.com/Viren070/AIOStreams/commit/5453b56b68211e954e335e2e2621141b15beba1e))
+* **ui:** render Select content only while it is open ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **ui:** replace Radix's switch with a plain button ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+* **web:** draw only the cards near the screen in long lists ([7476298](https://github.com/Viren070/AIOStreams/commit/74762985bf2e1c65913527109780f245411d6833))
+* **web:** mount the settings panels once and memoise the tabs ([fb0e835](https://github.com/Viren070/AIOStreams/commit/fb0e8355daa08b687027136e14e1dd2e9d93a334))
+
+## [0.28.0](https://github.com/Viren070/AIOStreams/compare/desktop-v0.27.0...desktop-v0.28.0) (2026-11-21)
+
+
+### Features
+
+* add a hero band and backgroundVideo to collection pages ([3fd7dfa](https://github.com/Viren070/AIOStreams/commit/3fd7dfa4ab083b61b9489875ade3c7100a72b2e1))
+* **desktop:** build a Linux AppImage and .deb with the libs' libmpv ([b60cef4](https://github.com/Viren070/AIOStreams/commit/b60cef4bfa832d52f116417c7c3958bb08a2044a))
+* show a collection's sources as tabs or rows ([3fd7dfa](https://github.com/Viren070/AIOStreams/commit/3fd7dfa4ab083b61b9489875ade3c7100a72b2e1))
+* **web:** add a picture-in-picture shortcut ([3fd7dfa](https://github.com/Viren070/AIOStreams/commit/3fd7dfa4ab083b61b9489875ade3c7100a72b2e1))
+
+
+### Bug Fixes
+
+* **desktop:** turn off WebKit's sandbox where bwrap can't start ([7afc674](https://github.com/Viren070/AIOStreams/commit/7afc674b43ef9eff7ae92db9d12d002df1b71157))
+* **web:** dock the mini player only in a shown page ([3fd7dfa](https://github.com/Viren070/AIOStreams/commit/3fd7dfa4ab083b61b9489875ade3c7100a72b2e1))
+* **web:** give each page-drawn subtitle line its own direction ([3fd7dfa](https://github.com/Viren070/AIOStreams/commit/3fd7dfa4ab083b61b9489875ade3c7100a72b2e1))
+* **web:** keep a touch's focus from waking the player's hidden controls ([3fd7dfa](https://github.com/Viren070/AIOStreams/commit/3fd7dfa4ab083b61b9489875ade3c7100a72b2e1))
+* **web:** leave mixed libraries out of Discover's collection picker ([3fd7dfa](https://github.com/Viren070/AIOStreams/commit/3fd7dfa4ab083b61b9489875ade3c7100a72b2e1))
+* **web:** size the page background to the tallest viewport ([3fd7dfa](https://github.com/Viren070/AIOStreams/commit/3fd7dfa4ab083b61b9489875ade3c7100a72b2e1))
+
+## [0.27.0](https://github.com/Viren070/AIOStreams/compare/desktop-v0.26.0...desktop-v0.27.0) (2026-11-19)
+
+
+### Features
+
+* add settings for everyone and let the owner change other profiles' settings ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** give the saved servers one shared profile picker ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** keep the pages Back returns to mounted ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** list other saved servers' profiles on the profile picker ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** open settings sections with the slide-over ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+
+
+### Bug Fixes
+
+* **ui:** pass the Combobox's className to its trigger ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** add Path to the version list's fields ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** ask for addon subtitles once a version plays ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** don't retrace the jump out of a navigation box ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** hide the pages' wash under a back slide to a page without it ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** keep a scrolled-away bar away while a page scrolls down from its top ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** leave the player's controls hidden on swipes, skips and pauses ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** line up page titles and controls across pages ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** paint the guide as an art wash panel ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** put AVPlay's object under the page's background on Samsung TVs ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** ring a TV list's whole filter row ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** send live streams a VLC user agent from the apps' players ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** slide a page back the same way from either edge ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+* **web:** time the pause screen from the last input ([014a0da](https://github.com/Viren070/AIOStreams/commit/014a0da20938f8ef8eaa50f591d0d760dbde54c3))
+
+## [0.26.0](https://github.com/Viren070/AIOStreams/compare/desktop-v0.25.0...desktop-v0.26.0) (2026-11-17)
+
+
+### Features
+
+* **android:** blend subtitles on the GPU ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **desktop:** add graphics card super resolution ([5a8ed53](https://github.com/Viren070/AIOStreams/commit/5a8ed536a8aa343034ec8dcb111fb95ca998c66b))
+* **web:** add a Live TV setting that takes channels off home or hides them ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **web:** add switches for each player gesture ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **web:** make the card preview one switch that opens by keys and pops out by mouse ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **web:** pick the pages the artwork background shows behind ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **web:** regroup the settings and add a search ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+
+
+### Bug Fixes
+
+* **desktop:** leave chapters out of the trailer EDL ([1ac57d7](https://github.com/Viren070/AIOStreams/commit/1ac57d77c92a30e2dd709a43844b729f52814e53))
+* **desktop:** place the video frame by the web view's rasterization scale on Windows ([e5e404c](https://github.com/Viren070/AIOStreams/commit/e5e404cd3f4f764920ab3e0c6f2586acac763ab9))
+* **desktop:** set tls-verify in the Flatpak ([e953181](https://github.com/Viren070/AIOStreams/commit/e9531811f75f52cf95d9c312940c1e810cd4d400))
+* **desktop:** show the picture-in-picture window on every Space on macOS ([44e31fc](https://github.com/Viren070/AIOStreams/commit/44e31fc88602876b0571b73ffc4c4c099ab77cb7)), closes [#1818](https://github.com/Viren070/AIOStreams/issues/1818)
+* **ui:** scroll carousels with sideways wheel gestures in place of the wheel drag plugin ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **ui:** stop sideways wheel scrolling from flickering carousels ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **web:** bring up the controls on OK during a live stream ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **web:** clear the paper behind a select's scroll arrows on glass panels ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **web:** clip a card grid while its preview pushes cards aside ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **web:** ignore a keyup with no key while nothing is held ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **web:** save a found server at the address it answered at after redirects ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+* **web:** skip the browser's position state for live streams ([23450cc](https://github.com/Viren070/AIOStreams/commit/23450ccc3b94e1d5a59fc93632e2a8b037b9cd1d))
+
 ## [0.25.0](https://github.com/Viren070/AIOStreams/compare/desktop-v0.24.0...desktop-v0.25.0) (2026-11-14)
 
 

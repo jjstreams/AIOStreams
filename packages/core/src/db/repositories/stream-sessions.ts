@@ -2,19 +2,14 @@ import { getDb } from '../db.js';
 import { sql, join, raw, SqlFragment } from '../sql.js';
 
 /** Which byte-serving path a session belongs to. */
-export type StreamTransport = 'usenet' | 'proxy';
+export type StreamTransport = 'usenet' | 'torrent' | 'proxy';
 
 /**
  * Why a session stopped being active. `idle` is the ordinary ending (the watch
  * went quiet for longer than the session idle timeout); the rest are forced.
  */
 export type StreamEndReason =
-  | 'idle'
-  | 'stopped'
-  | 'banned'
-  | 'limit'
-  | 'error'
-  | 'stale';
+  'idle' | 'stopped' | 'banned' | 'limit' | 'error' | 'stale';
 
 /** A persisted session row (active when `endedAt` is undefined). */
 export interface StreamSessionRow {

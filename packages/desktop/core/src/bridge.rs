@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::discord::Presence;
+use crate::discovery::FoundServer;
 use crate::licenses::LicenseList;
 use crate::now_playing::{self, MediaKey};
 use crate::playback::{Change, Chapter, Load, PlayerState, Settings, Style, SubtitleLine, Track};
@@ -50,6 +51,12 @@ pub struct VideoFrame {
 
 fn shown() -> bool {
     true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct PageSize {
+    pub width: f64,
+    pub height: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -143,6 +150,11 @@ pub enum Inbound {
         #[serde(default)]
         external: bool,
     },
+    /// The font file subtitles can draw in, base64-encoded, in place of the last; `None` drops
+    /// it. Answered with `subtitle-font`.
+    SubtitleFont {
+        data: Option<String>,
+    },
     /// Asks for an `external-players` answer.
     ExternalPlayers,
     /// Lets the user pick where a player is installed.
@@ -166,6 +178,10 @@ pub enum Inbound {
     /// behind the page again.
     PlayerFrame {
         frame: Option<VideoFrame>,
+    },
+    /// Zooms the page to fit at least `least` of its pixels in the window; none leaves it unzoomed.
+    PageFit {
+        least: Option<PageSize>,
     },
     Minimize,
     Close,
@@ -199,6 +215,8 @@ pub enum Inbound {
     },
     /// The licences of what the app ships besides the page.
     Licenses,
+    /// Answered with `servers-found`.
+    FindServers,
     /// Checks for an update and downloads it; `None` keeps the installed channel.
     UpdateCheck {
         channel: Option<UpdateChannel>,
@@ -251,6 +269,9 @@ pub enum Inbound {
     DownloadConfig {
         concurrent: u32,
     },
+    /// A torrent stream message, which the engine's host answers.
+    #[serde(untagged)]
+    Stream(host::Request),
 }
 
 static REFUSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -302,11 +323,19 @@ pub enum FileKind {
 /// A file to fetch, at a path relative to the downloads folder.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadFile {
+    /// Empty for a file of a torrent or usenet release.
+    #[serde(default)]
     pub url: String,
     pub path: String,
     pub kind: FileKind,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub torrent: Option<host::TorrentSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usenet: Option<host::UsenetSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choose: Option<String>,
 }
 
 /// A file the page writes itself, such as the item's details.
@@ -431,13 +460,22 @@ pub enum Outbound {
     WindowState {
         maximized: bool,
     },
+    /// The page's zoom, and the device pixels to one of the page's without it.
+    PageFit {
+        zoom: f64,
+        scale: f64,
+    },
     AppInfo {
         app: &'static str,
         platform: &'static str,
         mpv: Option<String>,
         ffmpeg: Option<String>,
+        engine: &'static str,
         #[serde(rename = "ac3Encoder")]
         ac3_encoder: bool,
+        /// The graphics card can upscale video itself.
+        #[serde(rename = "superResolution")]
+        super_resolution: bool,
     },
     /// `outputs` is empty where there is no choice.
     VideoOutput {
@@ -452,7 +490,11 @@ pub enum Outbound {
     Diagnostics {
         text: String,
     },
+    SubtitleFont,
     Licenses(LicenseList),
+    ServersFound {
+        servers: Vec<FoundServer>,
+    },
     /// `checking`, `downloading`, `ready`, `current`, `error`, or `off` for a
     /// copy Velopack did not install.
     UpdateState {
@@ -487,6 +529,8 @@ pub enum Outbound {
         total: Option<u64>,
         speed: u64,
     },
+    #[serde(untagged)]
+    Stream(host::Message),
 }
 
 #[derive(Debug, Serialize)]
