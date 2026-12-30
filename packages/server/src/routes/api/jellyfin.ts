@@ -42,6 +42,7 @@ const approveBody = z.object({
     .string()
     .regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)
     .optional(),
+  persona: z.string().optional(),
   /** The chosen user's PIN, when it has one. */
   pin: z.string().max(12).optional(),
 });
@@ -98,6 +99,19 @@ router.post('/quickconnect/approve', async (req, res, next) => {
       );
       return;
     }
+    if (
+      parsed.data.persona !== undefined &&
+      parsed.data.persona !== parsed.data.profile
+    ) {
+      next(
+        new APIError(
+          constants.ErrorCode.BAD_REQUEST,
+          undefined,
+          'This page is out of date. Reload it and try again.'
+        )
+      );
+      return;
+    }
     const creds = await resolveConfigCredentials(req, res, {
       allowEncrypted: false,
     });
@@ -140,7 +154,7 @@ router.post('/quickconnect/approve', async (req, res, next) => {
     const entry = await quickConnectAuthorize(parsed.data.code, {
       uuid: creds.uuid,
       encryptedPassword: enc.data,
-      profile: parsed.data.profile,
+      profile: profile.id,
     });
     if (!entry) {
       res.status(404).json(

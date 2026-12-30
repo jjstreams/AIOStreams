@@ -24,13 +24,22 @@ const dbFile = vi.hoisted(() => {
 
 import { rm } from 'node:fs/promises';
 import {
+  Cache,
+  encryptString,
   initDb,
   initialiseConfig,
   profileUserId,
   quickConnectInitiate,
+  resolveByClient,
+  resolveByMediaSource,
+  resolveByPlaySession,
+  writeClientSession,
+  writeMemoPointer,
+  writePlaybackMemo,
   settingsStore,
   UserRepository,
   type ClientInfo,
+  type PlaybackMemo,
   type UserData,
 } from '@aiostreams/core';
 
@@ -448,4 +457,164 @@ describe('the per-address PIN window', () => {
       }
     }
   );
+});
+
+describe('values shared with v2.38.1', () => {
+  const OLD_ENTRY = {
+    deviceId: 'tv-old',
+    deviceName: 'TV',
+    appName: 'Test',
+    appVersion: '1',
+    dateAdded: '2026-12-01T12:00:00.000Z',
+  };
+
+  function encryptedPassword(): string {
+    return encryptString(PASSWORD).data!;
+  }
+
+  function redeem(secret: string) {
+    return call('/jellyfin/Users/AuthenticateWithQuickConnect', {
+      body: { Secret: secret },
+    });
+  }
+
+  function newDevice() {
+    return quickConnectInitiate({
+      deviceId: 'tv-new',
+      device: 'TV',
+      name: 'Test',
+      version: '1',
+    } as ClientInfo);
+  }
+
+  function approve(account: Account, body: Record<string, unknown>) {
+    return call('/api/v1/jellyfin/quickconnect/approve', {
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${account.uuid}:${PASSWORD}`).toString('base64')}`,
+      },
+      body,
+    });
+  }
+
+  it.each(['jellyfin-quickconnect', 'jellyfin-quickconnect:v2'])(
+    'refuses an approval in the old shape under %s',
+    async (name) => {
+      const account = await newAccount();
+      const cache = Cache.getInstance<string, unknown>(name);
+      const approvals = [
+        { persona: 'kid' },
+        { persona: 'guest' },
+        { persona: 'gone' },
+        {},
+        { pinOnly: { a: '0'.repeat(12), l: 4 } },
+      ];
+      for (const [i, approval] of approvals.entries()) {
+        const secret = `${name}-${i}`;
+        const code = String(900_000 + i);
+        const entry = {
+          ...OLD_ENTRY,
+          secret,
+          code,
+          uuid: account.uuid,
+          encryptedPassword: encryptedPassword(),
+          ...approval,
+        };
+        await cache.set(`secret:${secret}`, entry, 600, true);
+        await cache.set(`code:${code}`, entry, 600, true);
+        const res = await redeem(secret);
+        expect(res.status).toBe(401);
+        expect(res.body.AccessToken).toBeUndefined();
+      }
+    }
+  );
+
+  it('keeps its own approvals where v2.38.1 does not look', async () => {
+    const account = await newAccount();
+    const pending = await newDevice();
+    const approved = await approve(account, {
+      code: pending.code,
+      profile: 'kid',
+    });
+    expect(approved.status).toBe(200);
+    const old = Cache.getInstance<string, unknown>('jellyfin-quickconnect');
+    expect(await old.get(`secret:${pending.secret}`)).toBeUndefined();
+    expect(await old.get(`code:${pending.code}`)).toBeUndefined();
+    const device = await redeem(pending.secret);
+    expect(device.status).toBe(200);
+    expect(device.body.User.Id).toBe(profileUserId(account.uuid, 'kid'));
+  });
+
+  it('refuses an approval from a page that still names a persona', async () => {
+    const account = await newAccount();
+    const pending = await newDevice();
+    const stale = await approve(account, {
+      code: pending.code,
+      persona: 'kid',
+      pin: OWNER_PIN,
+    });
+    expect(stale.status).toBe(400);
+    expect((await redeem(pending.secret)).status).toBe(401);
+    const current = await approve(account, {
+      code: pending.code,
+      profile: 'kid',
+      persona: 'kid',
+    });
+    expect(current.status).toBe(200);
+    const device = await redeem(pending.secret);
+    expect(device.body.User.Id).toBe(profileUserId(account.uuid, 'kid'));
+  });
+
+  it('still signs a device in as the owner when the owner approves', async () => {
+    const account = await newAccount();
+    const pending = await newDevice();
+    const approved = await approve(account, {
+      code: pending.code,
+      pin: OWNER_PIN,
+    });
+    expect(approved.status).toBe(200);
+    const device = await redeem(pending.secret);
+    expect(device.status).toBe(200);
+    expect(device.body.User.Id).toBe(profileUserId(account.uuid, ''));
+  });
+
+  it('plays an old playback pointer as the user it was made for', async () => {
+    const pointers = Cache.getInstance<string, unknown>(
+      'jellyfin-playback-ptr'
+    );
+    const pointer = {
+      uuid: 'made-up',
+      encryptedPassword: 'made-up',
+      itemId: 'item',
+    };
+    await pointers.set('psid:old', { ...pointer, persona: 'kid' }, 600, true);
+    await pointers.set('msid:old', { ...pointer, persona: 'kid' }, 600, true);
+    await pointers.set('msid:owner', pointer, 600, true);
+    expect((await resolveByPlaySession('old'))?.profile).toBe('kid');
+    expect((await resolveByMediaSource('old'))?.profile).toBe('kid');
+    expect((await resolveByMediaSource('owner'))?.profile).toBeUndefined();
+  });
+
+  it('writes playback pointers v2.38.1 reads as the same user', async () => {
+    const pointers = Cache.getInstance<string, { persona?: string }>(
+      'jellyfin-playback-ptr'
+    );
+    const memo = {
+      uuid: 'made-up',
+      encryptedPassword: 'made-up',
+      itemId: 'item-new',
+      psid: 'new',
+      sources: [{ msid: 'new' }],
+    } as unknown as PlaybackMemo;
+    await writePlaybackMemo(memo, 'scope', 'kid');
+    await writeClientSession('token', memo, 'scope', 'kid');
+    await writeMemoPointer('marker', {
+      uuid: 'made-up',
+      encryptedPassword: 'made-up',
+      itemId: 'item-new',
+      profile: 'kid',
+    });
+    for (const key of ['psid:new', 'msid:new', 'msid:marker'])
+      expect((await pointers.get(key))?.persona).toBe('kid');
+    expect((await resolveByClient('token', 'item-new'))?.profile).toBe('kid');
+  });
 });

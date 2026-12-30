@@ -842,7 +842,11 @@ export async function approveJellyfinQuickConnect(
     device: { name: string; app: string; version: string };
   }>('POST /jellyfin/quickconnect/approve', {
     ...authed(credentials),
-    body: { code, ...(profile ? { profile } : {}), ...(pin ? { pin } : {}) },
+    body: {
+      code,
+      ...(profile ? { profile, persona: profile } : {}),
+      ...(pin ? { pin } : {}),
+    },
   });
 }
 

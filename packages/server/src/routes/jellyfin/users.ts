@@ -566,7 +566,11 @@ router.post(
     const body = (req.body ?? {}) as Record<string, unknown>;
     const secret = String(body.Secret ?? body.secret ?? '');
     const entry = secret ? await quickConnectConsume(secret) : null;
-    if (!entry?.uuid || !entry.encryptedPassword) {
+    if (
+      !entry?.uuid ||
+      !entry.encryptedPassword ||
+      typeof entry.profile !== 'string'
+    ) {
       res
         .status(401)
         .json({ Message: 'Quick Connect code has not been approved' });
@@ -579,7 +583,7 @@ router.post(
     }
     if (await refusedAsBlocked(res, entry.uuid, userData, 'quick-connect'))
       return;
-    const profile = profileById(userData, entry.profile ?? '');
+    const profile = profileById(userData, entry.profile);
     // The approval was for that profile alone, never for the owner.
     if (!profile) {
       logger.warn(

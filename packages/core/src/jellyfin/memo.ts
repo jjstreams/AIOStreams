@@ -23,8 +23,10 @@ const memos = Cache.getInstance<string, PlaybackMemo>(
   'jellyfin-playback',
   MEMO_CAP
 );
+type StoredPointer = MemoPointer & { persona?: string };
+
 /* A stream URL names only its source, so a pointer must outlive its memo. */
-const pointers = Cache.getInstance<string, MemoPointer>(
+const pointers = Cache.getInstance<string, StoredPointer>(
   'jellyfin-playback-ptr',
   () => MEMO_CAP * (appConfig.jellyfin.maxVersions + POINTER_SPARE)
 );
@@ -64,13 +66,26 @@ export function newPlaySessionId(): string {
   return randomBytes(16).toString('hex');
 }
 
-function pointerTo(memo: PlaybackMemo, profile?: string): MemoPointer {
-  return {
+function storedPointer(pointer: MemoPointer): StoredPointer {
+  return { ...pointer, persona: pointer.profile };
+}
+
+async function readPointer(key: string): Promise<MemoPointer | undefined> {
+  const stored = await pointers
+    .get(key, PLAYBACK_MEMO_TTL)
+    .catch(() => undefined);
+  if (!stored) return undefined;
+  const { persona, ...pointer } = stored;
+  return { ...pointer, profile: pointer.profile ?? persona };
+}
+
+function pointerTo(memo: PlaybackMemo, profile?: string): StoredPointer {
+  return storedPointer({
     uuid: memo.uuid,
     encryptedPassword: memo.encryptedPassword,
     itemId: memo.itemId,
-    profile: profile,
-  };
+    profile,
+  });
 }
 
 /* Hashed: a token carries the configuration's credentials. */
@@ -137,7 +152,7 @@ export async function writeMemoPointer(
   const key = `ptr:${id}:${pointer.encryptedPassword}:${pointer.profile ?? ''}`;
   if (!firstWriteOf(key)) return;
   await pointers
-    .set(`msid:${id}`, pointer, PLAYBACK_MEMO_TTL, true)
+    .set(`msid:${id}`, storedPointer(pointer), PLAYBACK_MEMO_TTL, true)
     .catch(() => undefined);
 }
 
@@ -154,7 +169,7 @@ export function resolveByItem(
 export function resolveByPlaySession(
   psid: string
 ): Promise<MemoPointer | undefined> {
-  return pointers.get(`psid:${psid}`, PLAYBACK_MEMO_TTL).catch(() => undefined);
+  return readPointer(`psid:${psid}`);
 }
 
 /**
@@ -181,13 +196,11 @@ export function resolveByClient(
   token: string,
   itemId: string
 ): Promise<MemoPointer | undefined> {
-  return pointers
-    .get(clientKey(token, itemId), PLAYBACK_MEMO_TTL)
-    .catch(() => undefined);
+  return readPointer(clientKey(token, itemId));
 }
 
 export function resolveByMediaSource(
   msid: string
 ): Promise<MemoPointer | undefined> {
-  return pointers.get(`msid:${msid}`, PLAYBACK_MEMO_TTL).catch(() => undefined);
+  return readPointer(`msid:${msid}`);
 }

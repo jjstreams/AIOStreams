@@ -91,7 +91,7 @@ router.post(
       ? await quickConnectAuthorize(code, {
           uuid: ctx.uuid,
           encryptedPassword: ctx.encryptedPassword,
-          profile: ctx.profile.id || undefined,
+          profile: ctx.profile.id,
           // A device approved this way gets no more than the approver had.
           ...(ctx.pinOnly ? { pinOnly: ctx.pinOnly } : {}),
         })

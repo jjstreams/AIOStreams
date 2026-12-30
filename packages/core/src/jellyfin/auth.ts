@@ -150,7 +150,7 @@ export interface QuickConnectEntry {
 
 const QUICK_CONNECT_TTL = 10 * 60;
 const quickConnect = Cache.getInstance<string, QuickConnectEntry>(
-  'jellyfin-quickconnect',
+  'jellyfin-quickconnect:v2',
   10_000
 );
 
@@ -195,7 +195,7 @@ export async function quickConnectAuthorize(
   credentials: {
     uuid: string;
     encryptedPassword: string;
-    profile?: string;
+    profile: string;
     pinOnly?: PinOnlyClaim;
   }
 ): Promise<QuickConnectEntry | null> {
