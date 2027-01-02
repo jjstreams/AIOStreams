@@ -26,10 +26,10 @@ import {
 } from '@/lib/jellyfin/playback-info';
 import { useRefreshAll } from '@/lib/jellyfin/watch-state';
 import {
-  findVersion,
   lastVersionOf,
   lastVersions,
   playableSources,
+  standInFor,
 } from '@/lib/playback/sources';
 import { type Live, useLive } from '@/lib/live-value';
 import { chosenPlayer } from '@/lib/playback/player-choice';
@@ -268,14 +268,16 @@ export function PlayerPage({
     !playing &&
     !!item.data &&
     (info.data ? !source : !sourceId && !!listed.error);
-  // A named version that is gone: its release from another addon, else the
-  // first where the setting skips the list.
+  // A named version that is gone. A channel has no version list to go back
+  // to, so it takes the first whatever the setting.
   let standIn: SourceInfo | undefined;
-  if (gone && info.data && !instead && !channel) {
+  if (gone && info.data && !instead) {
     const last = lastVersions.get(itemId);
-    standIn =
-      findVersion(sources, last?.id === named ? last : undefined) ??
-      (autoPlay ? sources[0] : undefined);
+    standIn = standInFor(
+      sources,
+      last?.id === named ? last : undefined,
+      channel || autoPlay
+    );
     if (standIn) setInstead(standIn.Id!);
   }
   const missing = gone && !standIn;

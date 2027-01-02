@@ -45,6 +45,18 @@ export function findVersion(
   );
 }
 
+/**
+ * What plays when a named version is gone: its release from another addon,
+ * else the first where nobody has to choose, as on a channel.
+ */
+export function standInFor(
+  sources: SourceInfo[],
+  last: LastVersion | undefined,
+  takeFirst: boolean
+): SourceInfo | undefined {
+  return findVersion(sources, last) ?? (takeFirst ? sources[0] : undefined);
+}
+
 /** Far shorter than its title, what played was something else in its place, as a notice clip. */
 export const shortOfTitle = (lengthMs: number, runtimeMs: number) =>
   lengthMs > 0 && runtimeMs > 0 && lengthMs < runtimeMs / 4;
